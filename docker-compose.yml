@@ -1,0 +1,17 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: cyberscan
+      POSTGRES_USER: cyberscan
+      POSTGRES_PASSWORD: cyberscan
+    ports:
+      - "5432:5432"
+    volumes:
+      - cyberscan-postgres:/var/lib/postgresql/data
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+volumes:
+  cyberscan-postgres:

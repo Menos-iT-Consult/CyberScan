@@ -1,0 +1,19 @@
+{
+  "name": "cyberscan",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "predev": "npm run build --workspace=@cyberscan/shared",
+    "dev": "node scripts/dev.mjs",
+    "build": "npm run build --workspace=@cyberscan/shared && npm run build --workspace=@cyberscan/api && npm run build --workspace=@cyberscan/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "db:generate": "npm run db:generate --workspace=@cyberscan/api",
+    "db:push": "npm run db:push --workspace=@cyberscan/api"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
