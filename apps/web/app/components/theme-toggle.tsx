@@ -9,18 +9,24 @@ export default function ThemeToggle() {
   const [theme, setTheme] = useState<Theme>("dark");
 
   useEffect(() => {
-    setTheme(document.documentElement.dataset.theme === "light" ? "light" : "dark");
+    const syncTheme = () => {
+      setTheme(document.documentElement.dataset.theme === "light" ? "light" : "dark");
+    };
+    syncTheme();
+    window.addEventListener("cyberscan-theme-change", syncTheme);
+    return () => window.removeEventListener("cyberscan-theme-change", syncTheme);
   }, []);
 
   function toggleTheme() {
-    const nextTheme: Theme = theme === "dark" ? "light" : "dark";
+    const currentTheme = document.documentElement.dataset.theme === "light" ? "light" : "dark";
+    const nextTheme: Theme = currentTheme === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = nextTheme;
     try {
       localStorage.setItem("cyberscan-theme", nextTheme);
     } catch {
       // The in-memory theme still works when storage is unavailable.
     }
-    setTheme(nextTheme);
+    window.dispatchEvent(new Event("cyberscan-theme-change"));
   }
 
   const label = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
