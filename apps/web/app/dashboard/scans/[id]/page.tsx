@@ -3,23 +3,30 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 
-const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
+const API = process.env.NEXT_PUBLIC_API_URL ?? (process.env.NODE_ENV === "development" ? "http://localhost:4000" : "");
 type Log = { timestamp: string; level: string; stage: string; message: string };
 
 export default function ScanDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [logs, setLogs] = useState<Log[]>([]);
   const [tab, setTab] = useState("Terminal");
+  const [streamError, setStreamError] = useState("");
 
   useEffect(() => {
+    if (!API) {
+      setStreamError("The scan API is internal and not connected to this web-only deployment.");
+      return;
+    }
     const source = new EventSource(`${API}/v1/scans/${id}/stream`);
     source.addEventListener("log", (event) => setLogs((current) => [...current, JSON.parse((event as MessageEvent).data) as Log]));
+    source.onerror = () => setStreamError("The live scan stream is unavailable.");
     return () => source.close();
   }, [id]);
 
   return (
     <div className="p-6">
       <header className="mb-6 flex items-end justify-between"><div><h1 className="font-mono text-lg">Scan {String(id).slice(0,8)}</h1><p className="mt-1 text-xs text-gray-500">Live execution console</p></div><span className="rounded-full bg-amber/10 px-3 py-1 text-xs text-amber-400">Live</span></header>
+      {streamError && <p role="status" className="mb-5 rounded-md border border-line bg-panel p-4 text-sm text-gray-400">{streamError}</p>}
       <div className="grid gap-5 xl:grid-cols-[1fr_380px]">
       <section className="overflow-hidden rounded-lg border border-line bg-ink">
         <div className="flex border-b border-line">{["Terminal","Results","Report","Raw JSON"].map((name)=><button key={name} onClick={()=>setTab(name)} className={`px-4 py-3 text-xs ${tab===name?"border-b border-amber text-amber":"text-gray-500"}`}>{name}</button>)}</div>

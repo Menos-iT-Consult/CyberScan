@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, Code2, CreditCard, FolderKanban, KeyRound, LayoutDashboard } from "lucide-react";
+import { Activity, Code2, CreditCard, FolderKanban, KeyRound, LayoutDashboard, Wrench } from "lucide-react";
 
 const items = [
   ["/dashboard", "Overview", LayoutDashboard],
   ["/projects", "Projects", FolderKanban],
+  ["/tools", "Researcher tools", Wrench],
   ["/dashboard/scans", "Scans", Activity],
   ["/billing", "Billing", CreditCard],
   ["/settings", "API & Webhooks", KeyRound],

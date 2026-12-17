@@ -48,7 +48,9 @@ let queue: Queue | null = null;
 if (process.env.REDIS_URL) {
   redis = new Redis(process.env.REDIS_URL, { maxRetriesPerRequest: null });
   queue = new Queue("cyberscan-recon", { connection: redis });
-  new Worker("cyberscan-recon", async (job) => executeScan(job.data.scanId), { connection: redis, concurrency: 5 }).on("error", (error) => fastify.log.error(error));
+  if (process.env.VERCEL !== "1") {
+    new Worker("cyberscan-recon", async (job) => executeScan(job.data.scanId), { connection: redis, concurrency: 5 }).on("error", (error) => fastify.log.error(error));
+  }
 }
 
 async function addLog(scan: Scan, level: ScanLog["level"], stage: string, message: string, metadata?: Record<string, unknown>) {

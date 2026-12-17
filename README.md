@@ -53,9 +53,11 @@ You do not need PostgreSQL or Redis to start this starter locally. Currently, pr
 
 ## Deploying on Vercel
 
-The Next.js app has a Vercel configuration at `apps/web/vercel.json`. Create a Vercel project from this repository and set its **Root Directory** to `apps/web`. Keep the default Next.js build settings. Add `NEXT_PUBLIC_API_URL` in the Vercel project environment variables as the HTTPS origin of the deployed API; do not leave it pointed at `localhost`.
+The repository-root `vercel.json` declares two services: `api` (`apps/api`, Fastify) and `web` (`apps/web`, Next.js). The only public rewrite routes to `web`; `api` remains internal. There are no service bindings because the current web-to-API requests originate in browser code, not server-side service code. In production, the dashboard and scan stream show an unavailable status rather than calling `localhost` or an unprotected API. Do not set `NEXT_PUBLIC_API_URL` in Vercel until authenticated API routing is implemented.
 
-Vercel hosts the frontend only: this repository's Fastify listener and long-running BullMQ worker are not Vercel serverless functions. Deploy the API and worker to a persistent Node.js/container host, and provide managed PostgreSQL and Redis there. The current API is an in-memory starter and must be wired to Prisma/PostgreSQL before production deployment; do not treat a successful Vercel frontend build as a production-ready backend.
+Test Vercel Services locally from the repository root with `vercel dev --local` (requires the Vercel CLI). Local `npm run dev` continues to use `NEXT_PUBLIC_API_URL=http://localhost:4000`.
+
+The BullMQ worker is not deployed as a Vercel function; Vercel functions do not provide a durable queue-consumer process. The Vercel API function does not start the inline worker. A separate persistent Node.js worker and managed Redis are the intended placement, but scan/job state is currently in memory and is not shared with a separate worker. Wire the API to PostgreSQL and add authentication before exposing scan creation or enabling a production worker.
 
 ## Safety model
 
