@@ -1,0 +1,87 @@
+"use client";
+
+import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { Globe2, Plus, ShieldCheck } from "lucide-react";
+
+type Scope = { id: string; type: string; value: string; enabled: boolean };
+type Project = { id: string; name: string; verifiedAt: string | null; scopes: Scope[] };
+
+export default function ProjectsManager() {
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [name, setName] = useState("");
+  const [domain, setDomain] = useState("");
+  const [includeSubdomains, setIncludeSubdomains] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  const loadProjects = useCallback(async () => {
+    setLoading(true);
+    try {
+      const response = await fetch("/api/v1/projects");
+      if (!response.ok) throw new Error(response.status === 401 ? "Your session expired. Sign in again." : "Could not load projects.");
+      const data = await response.json();
+      setProjects(data.data as Project[]);
+      setError("");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not load projects.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void loadProjects(); }, [loadProjects]);
+
+  async function createProject(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    const normalizedDomain = domain.trim().toLowerCase().replace(/^\*\./, "");
+    const scopes = [
+      { type: "ALLOW_DOMAIN", value: normalizedDomain, enabled: true },
+      ...(includeSubdomains ? [{ type: "ALLOW_DOMAIN", value: `*.${normalizedDomain}`, enabled: true }] : []),
+    ];
+    try {
+      const response = await fetch("/api/v1/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, scopes }),
+      });
+      const payload = await response.json();
+      if (!response.ok) {
+        const detail = payload.message ?? payload.error ?? "Could not create project.";
+        throw new Error(typeof detail === "string" ? detail : "Check the project name and target domain.");
+      }
+      setName("");
+      setDomain("");
+      setIncludeSubdomains(false);
+      await loadProjects();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not create project.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="p-6">
+      <header className="mb-6"><h1 className="text-lg font-semibold">Projects & scope</h1><p className="text-xs text-gray-500">Projects are private to your account. Define the assets you are authorized to assess.</p></header>
+      {error && <p role="alert" className="mb-5 rounded-md border border-rose-500/30 bg-panel p-4 text-sm text-rose-400">{error}</p>}
+      <form onSubmit={createProject} className="mb-6 grid gap-4 rounded-lg border border-line bg-panel p-5 md:grid-cols-[1fr_1fr_auto] md:items-end">
+        <label className="text-sm text-gray-400">Project name<input required minLength={2} maxLength={80} value={name} onChange={(event) => setName(event.target.value)} className="mt-2 w-full rounded-md border border-line bg-ink px-3 py-2.5 text-gray-100" placeholder="Production website" /></label>
+        <label className="text-sm text-gray-400">Authorized exact domain<input required value={domain} onChange={(event) => setDomain(event.target.value)} pattern="([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}" title="Enter a domain such as example.com" className="mt-2 w-full rounded-md border border-line bg-ink px-3 py-2.5 font-mono text-gray-100" placeholder="example.com" /></label>
+        <button disabled={saving} className="flex items-center justify-center gap-2 rounded-md bg-amber px-4 py-2.5 text-sm font-semibold text-amber-contrast hover:bg-amber-hover disabled:opacity-50"><Plus size={16}/>{saving ? "Creating…" : "Create project"}</button>
+        <label className="flex items-center gap-2 text-xs text-gray-400 md:col-span-2"><input type="checkbox" checked={includeSubdomains} onChange={(event) => setIncludeSubdomains(event.target.checked)} className="accent-amber" />I am authorized to include all subdomains (*.domain)</label>
+      </form>
+
+      <div className="space-y-4">
+        {loading ? <div className="rounded-lg border border-line bg-panel p-6 text-sm text-gray-500">Loading your projects…</div> :
+          projects.length === 0 ? <div className="grid min-h-56 place-items-center rounded-lg border border-line bg-panel text-center"><div><Globe2 className="mx-auto text-gray-600" size={28}/><p className="mt-3 text-sm text-gray-400">No projects yet</p><p className="mt-1 text-xs text-gray-600">Create a project to store its authorization scope.</p></div></div> :
+            projects.map((project) => <article key={project.id} className="rounded-lg border border-line bg-panel">
+              <div className="flex items-center justify-between border-b border-line p-5"><div className="flex items-center gap-3"><div className="grid size-10 place-items-center rounded-md bg-muted"><Globe2 className="text-gray-300" size={18}/></div><div><h2 className="text-sm font-medium">{project.name}</h2><p className="mt-1 text-xs text-gray-500">{project.scopes.length} scope rule{project.scopes.length === 1 ? "" : "s"}</p></div></div><span className={`flex items-center gap-1 rounded-full px-2 py-1 text-xs ${project.verifiedAt ? "bg-emerald/10 text-emerald" : "bg-muted text-gray-400"}`}><ShieldCheck size={12}/>{project.verifiedAt ? "DNS verified" : "Not verified"}</span></div>
+              <ul className="space-y-2 p-5">{project.scopes.map((scope) => <li key={scope.id} className="flex items-center justify-between rounded-md border border-line px-3 py-2 font-mono text-xs"><span>{scope.value}</span><span className={scope.type.startsWith("ALLOW") ? "text-emerald" : "text-rose-400"}>{scope.type.replace("_", " ")}</span></li>)}</ul>
+            </article>)}
+      </div>
+    </div>
+  );
+}

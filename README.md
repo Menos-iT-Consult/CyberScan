@@ -30,7 +30,7 @@ npm run dev
 
 Wait for Next.js to print `Ready` (the first start may take about a minute), then open `http://localhost:3000`. The root `npm run dev` command builds the shared package and starts both API and web app concurrently. Keep that terminal open; press `Ctrl+C` there to stop both services.
 
-You do not need PostgreSQL or Redis to start this starter locally. Currently, projects, scans, and credits are stored in process memory; data resets when the API restarts. Although the Prisma schema and optional Redis worker path are present, database persistence and durable job processing are not yet wired into the API. To start the optional local services for later development, run `docker compose up -d`.
+For account and project features, start PostgreSQL with `docker compose up -d`, apply the initial migration with `npm run db:migrate`, and configure `BETTER_AUTH_SECRET`. Email/password signup also requires working SMTP settings so verification emails can be sent. Google sign-in requires OAuth credentials in Google Cloud. The local Fastify listener on port 4000 is still available for the API starter; the account and project UI uses the same-origin Next.js API routes on port 3000.
 
 ## Services
 
@@ -47,19 +47,25 @@ You do not need PostgreSQL or Redis to start this starter locally. Currently, pr
 | `REDIS_URL` | BullMQ/SSE Redis connection |
 | `API_PORT` | API listener port |
 | `WEB_ORIGIN` | Allowed frontend origin |
-| `JWT_SECRET` | Future session signing secret |
+| `BETTER_AUTH_SECRET` | Random session/auth secret (32+ characters) |
+| `BETTER_AUTH_URL` | Canonical app URL used for auth callbacks |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Optional Google OAuth credentials |
+| `NEXT_PUBLIC_GOOGLE_AUTH_ENABLED` | Show Google sign-in when credentials are configured |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | SMTP required for email verification |
 | `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` | Verified Stripe billing |
 | `PAYSTACK_SECRET_KEY` / `PAYSTACK_WEBHOOK_SECRET` | Verified Paystack billing |
 
+Generate `BETTER_AUTH_SECRET` with `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"` and keep it out of source control. For Google OAuth, register `https://your-domain/api/auth/callback/google` as an authorized redirect URI, configure both Google credentials, and set `NEXT_PUBLIC_GOOGLE_AUTH_ENABLED=true`.
+
 ## Deploying on Vercel
 
-Deploy this as one Vercel project with the project **Root Directory** set to `apps/web` and the Next.js framework selected. The project config is `apps/web/vercel.json`. Its build runs the shared and API workspace builds before Next.js. The Next.js deployment includes a Fastify-backed API function at `/api/*`, so the frontend and API share one project and domain; this is one deployment, not one persistent Node.js process.
+Deploy this as one Vercel project with the project **Root Directory** set to `apps/web` and the Next.js framework selected. The project config is `apps/web/vercel.json`. Its build runs the shared and API workspace builds before Next.js. The Next.js deployment includes API functions at `/api/*`, so the frontend and API share one project and domain; this is one deployment, not one persistent Node.js process.
 
-The deployed API function currently exposes only read-only health and documentation routes. All other API operations return `503` until authentication and durable storage are implemented. This gate is intentional: the API currently has no authentication and keeps state in process memory, which is not safe or reliable across Vercel serverless invocations. Do not enable scan operations by adding a public rewrite or setting an environment variable.
+Email/password authentication uses Better Auth sessions persisted in PostgreSQL. Email signup requires SMTP verification. Google sign-in appears when both OAuth credentials are set and `NEXT_PUBLIC_GOOGLE_AUTH_ENABLED=true`; configure the Google OAuth callback as `https://your-domain/api/auth/callback/google` (and the equivalent localhost callback for development). Configure `DATABASE_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, SMTP credentials, and the Google credentials in Vercel. Apply Prisma schema changes before deploying with `npm run db:migrate` from the repository root in an environment that can reach the database. Console pages require a valid session, and project create/list/scope data is persisted and isolated by owner.
 
-The BullMQ worker is not a Vercel function; Vercel functions do not provide a durable queue-consumer process. The API function also does not start the inline worker. Persistent scan/job state and a separate worker are still required before enabling asynchronous scans.
+Scan, billing, credits, API-key, and webhook operations are not yet production features; scan execution remains disabled. The BullMQ worker is not a Vercel function; durable scan/job state and a separate worker are still required before enabling asynchronous scans.
 
-For local development, `npm run dev` continues to start the standalone API on port 4000 and Next.js on port 3000. You can also use `vercel dev` from the web project root to exercise the single-project routing locally.
+For local development, start Postgres with Docker, apply the schema using `npm run db:push`, fill in `.env`, then run `npm run dev`. The web app runs on port 3000 and the standalone API on port 4000.
 
 ## Safety model
 

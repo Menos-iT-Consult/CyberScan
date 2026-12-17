@@ -5,11 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/local.ts",
-    "prebuild": "npm run build --workspace=@cyberscan/shared",
+    "prebuild": "npm run build --workspace=@cyberscan/shared && npm run db:generate",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/local.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
     "db:push": "prisma db push"
   },
   "main": "./dist/server.js",
@@ -18,6 +19,10 @@
     ".": {
       "types": "./dist/server.d.ts",
       "import": "./dist/server.js"
+    },
+    "./auth": {
+      "types": "./dist/auth.d.ts",
+      "import": "./dist/auth.js"
     }
   },
   "dependencies": {
@@ -26,13 +31,16 @@
     "@fastify/rate-limit": "^10.2.2",
     "@fastify/swagger": "^9.4.2",
     "@prisma/client": "^6.4.1",
+    "better-auth": "^1.7.30",
     "bullmq": "^5.41.7",
     "fastify": "^5.2.1",
     "ioredis": "^5.5.0",
+    "nodemailer": "^10.6.7",
     "zod": "^3.24.2"
   },
   "devDependencies": {
     "@types/node": "^22.13.4",
+    "@types/nodemailer": "^6.4.17",
     "prisma": "^6.4.1",
     "tsx": "^4.19.3",
     "typescript": "^5.7.3"
