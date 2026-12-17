@@ -3,18 +3,23 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 
-const API = process.env.NEXT_PUBLIC_API_URL ?? (process.env.NODE_ENV === "development" ? "http://localhost:4000" : "");
+const API = process.env.NODE_ENV === "development" ? process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000" : "";
 type Log = { timestamp: string; level: string; stage: string; message: string };
 
 export default function ScanDetailPage() {
-  const { id } = useParams<{ id: string }>();
+  const params = useParams<{ id: string }>();
+  const id = params?.id ?? "";
   const [logs, setLogs] = useState<Log[]>([]);
   const [tab, setTab] = useState("Terminal");
   const [streamError, setStreamError] = useState("");
 
   useEffect(() => {
+    if (!id) {
+      setStreamError("Scan ID is unavailable.");
+      return;
+    }
     if (!API) {
-      setStreamError("The scan API is internal and not connected to this web-only deployment.");
+      setStreamError("Scan operations are disabled until authentication and durable storage are implemented.");
       return;
     }
     const source = new EventSource(`${API}/v1/scans/${id}/stream`);

@@ -3,8 +3,8 @@
 import { useEffect, useState } from "react";
 import { Activity, CircleDollarSign, FolderCheck, Radar, Search, ShieldAlert, Terminal } from "lucide-react";
 
-const API = process.env.NEXT_PUBLIC_API_URL ?? (process.env.NODE_ENV === "development" ? "http://localhost:4000" : "");
-const API_UNAVAILABLE = "The API is internal and not connected to this web-only deployment. Scan actions remain disabled until authenticated API routing is configured.";
+const API = process.env.NODE_ENV === "development" ? process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000" : "";
+const API_UNAVAILABLE = "API operations remain disabled until authentication and durable storage are implemented.";
 type Scan = { id: string; target: string; type: string; status: string; createdAt: string };
 type ProjectSummary = { verifiedAt: string | null };
 

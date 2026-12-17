@@ -10,7 +10,7 @@ import { validateScope, normalizeTarget, assertPublicResolution, type ScopeRule 
 import { runPassiveRecon } from "./recon.js";
 import { buildReport } from "./report.js";
 
-const fastify = Fastify({ logger: true });
+export const fastify = Fastify({ logger: true });
 await fastify.register(cors, { origin: process.env.WEB_ORIGIN ?? true });
 await fastify.register(rateLimit, {
   max: 60,
@@ -94,7 +94,7 @@ fastify.get("/docs", async (_request, reply) => {
 <html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>CyberScan API Documentation</title><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css"/>
 <style>body{margin:0;background:#090d16}.swagger-ui{max-width:1180px;margin:auto}.swagger-ui .topbar{display:none}.swagger-ui .info .title,.swagger-ui .scheme-container,.swagger-ui .opblock-tag,.swagger-ui .opblock-description-wrapper p{color:#e5e7eb}.swagger-ui .scheme-container{background:#111827;border:1px solid #1f2937}</style></head>
-<body><div id="swagger-ui"></div><script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script><script>SwaggerUIBundle({url:'/openapi.json',dom_id:'#swagger-ui',deepLinking:true,persistAuthorization:true,layout:'BaseLayout'});</script></body></html>`;
+<body><div id="swagger-ui"></div><script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script><script>SwaggerUIBundle({url:'openapi.json',dom_id:'#swagger-ui',deepLinking:true,persistAuthorization:true,layout:'BaseLayout'});</script></body></html>`;
 });
 
 fastify.post("/v1/projects", async (request, reply) => {
@@ -237,6 +237,3 @@ fastify.post("/v1/webhooks/:id/test", async (request, reply) => {
 });
 
 fastify.get("/v1/audit", async () => ({ data: auditLogs }));
-
-const port = Number(process.env.API_PORT ?? 4000);
-await fastify.listen({ port, host: "0.0.0.0" });

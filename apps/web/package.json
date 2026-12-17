@@ -4,12 +4,13 @@
   "private": true,
   "scripts": {
     "dev": "next dev -p 3000",
-    "prebuild": "npm run build --workspace=@cyberscan/shared",
+    "prebuild": "npm run build --workspace=@cyberscan/shared && npm run build --workspace=@cyberscan/api",
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@cyberscan/api": "*",
     "@cyberscan/shared": "*",
     "lucide-react": "^0.475.0",
     "next": "^15.2.0",

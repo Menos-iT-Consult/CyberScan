@@ -53,11 +53,13 @@ You do not need PostgreSQL or Redis to start this starter locally. Currently, pr
 
 ## Deploying on Vercel
 
-The repository-root `vercel.json` declares two services: `api` (`apps/api`, Fastify) and `web` (`apps/web`, Next.js). The only public rewrite routes to `web`; `api` remains internal. There are no service bindings because the current web-to-API requests originate in browser code, not server-side service code. In production, the dashboard and scan stream show an unavailable status rather than calling `localhost` or an unprotected API. Do not set `NEXT_PUBLIC_API_URL` in Vercel until authenticated API routing is implemented.
+Deploy this as one Vercel project with the project **Root Directory** set to `apps/web` and the Next.js framework selected. The project config is `apps/web/vercel.json`. Its build runs the shared and API workspace builds before Next.js. The Next.js deployment includes a Fastify-backed API function at `/api/*`, so the frontend and API share one project and domain; this is one deployment, not one persistent Node.js process.
 
-Test Vercel Services locally from the repository root with `vercel dev --local` (requires the Vercel CLI). Local `npm run dev` continues to use `NEXT_PUBLIC_API_URL=http://localhost:4000`.
+The deployed API function currently exposes only read-only health and documentation routes. All other API operations return `503` until authentication and durable storage are implemented. This gate is intentional: the API currently has no authentication and keeps state in process memory, which is not safe or reliable across Vercel serverless invocations. Do not enable scan operations by adding a public rewrite or setting an environment variable.
 
-The BullMQ worker is not deployed as a Vercel function; Vercel functions do not provide a durable queue-consumer process. The Vercel API function does not start the inline worker. A separate persistent Node.js worker and managed Redis are the intended placement, but scan/job state is currently in memory and is not shared with a separate worker. Wire the API to PostgreSQL and add authentication before exposing scan creation or enabling a production worker.
+The BullMQ worker is not a Vercel function; Vercel functions do not provide a durable queue-consumer process. The API function also does not start the inline worker. Persistent scan/job state and a separate worker are still required before enabling asynchronous scans.
+
+For local development, `npm run dev` continues to start the standalone API on port 4000 and Next.js on port 3000. You can also use `vercel dev` from the web project root to exercise the single-project routing locally.
 
 ## Safety model
 

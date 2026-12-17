@@ -16,10 +16,11 @@ const items = [
 
 export default function ConsoleNav() {
   const pathname = usePathname();
+  const currentPath = pathname ?? "";
   return (
     <nav className="flex-1 space-y-1 p-3">
       {items.map(([href, label, Icon]) => {
-        const active = pathname === href || (href === "/dashboard/scans" && pathname.startsWith("/dashboard/scans/"));
+        const active = currentPath === href || (href === "/dashboard/scans" && currentPath.startsWith("/dashboard/scans/"));
         return (
           <Link
             key={href}
