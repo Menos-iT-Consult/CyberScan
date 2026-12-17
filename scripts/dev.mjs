@@ -21,6 +21,7 @@ if (existsSync(envFile)) {
 
 const tasks = [
   ["api", ["run", "dev", "--workspace=@cyberscan/api"]],
+  ...(env.REDIS_URL ? [["worker", ["run", "worker:dev", "--workspace=@cyberscan/api"]]] : []),
   ["web", ["run", "dev", "--workspace=@cyberscan/web"]],
 ];
 

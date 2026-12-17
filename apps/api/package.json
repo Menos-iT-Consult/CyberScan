@@ -8,7 +8,10 @@
     "prebuild": "npm run build --workspace=@cyberscan/shared && npm run db:generate",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/local.js",
+    "worker": "node dist/worker.js",
+    "worker:dev": "tsx watch src/worker.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test test/scope.test.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
     "db:push": "prisma db push"
@@ -23,6 +26,14 @@
     "./auth": {
       "types": "./dist/auth.d.ts",
       "import": "./dist/auth.js"
+    },
+    "./queue": {
+      "types": "./dist/queue.d.ts",
+      "import": "./dist/queue.js"
+    },
+    "./scope": {
+      "types": "./dist/scope.d.ts",
+      "import": "./dist/scope.js"
     }
   },
   "dependencies": {

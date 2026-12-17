@@ -1,72 +1,78 @@
 # CyberScan
-# CyberScan
 
-Production-oriented monorepo for authorized, passive cybersecurity reconnaissance.
+Authenticated platform for authorized, passive reconnaissance. The enabled scan types are DNS records (1 credit) and TLS/HTTP security headers (2 credits). Billing, API keys, webhooks, CT enumeration, and active scanners are not enabled.
 
-## Monorepo structure
+## Repository layout
 
 ```text
 apps/
-  api/                 Fastify API, BullMQ workers, SSE, Prisma
-    prisma/schema.prisma
-    src/scope.ts       Scope/CIDR and SSRF guardrails
-    src/recon.ts       Passive DNS/TLS/header/CT checks
-    src/report.ts      Findings and remediation report generator
-    src/server.ts      API, SSE, OpenAPI, webhooks
-  web/                 Next.js App Router security console
+  api/
+    prisma/            PostgreSQL schema and migrations
+    src/               Fastify docs, auth, scope checks, recon, reports, BullMQ worker
+    Dockerfile         Vercel Daemon image for the durable scan worker
+  web/
+    app/               Next.js console and scan/report UI
+    pages/api/         Authenticated same-origin API routes
+    vercel.json        Single Next.js project plus the worker Daemon
 packages/
-  shared/              Zod schemas and shared strict TypeScript types
+  shared/              Shared Zod schemas and TypeScript types
 ```
 
 ## Run locally (Windows / PowerShell)
 
-Install Node.js 20+ (Docker Desktop is optional). From the repository root:
+Requirements: Node.js 20+, npm, and Docker Desktop. From the repository root:
 
 ```powershell
 Copy-Item .env.example .env
 npm install
+docker compose up -d
+npm run db:migrate
 npm run dev
 ```
 
-Wait for Next.js to print `Ready` (the first start may take about a minute), then open `http://localhost:3000`. The root `npm run dev` command builds the shared package and starts both API and web app concurrently. Keep that terminal open; press `Ctrl+C` there to stop both services.
+The local `.env.example` database URL matches `docker-compose.yml`. Use valid PostgreSQL credentials if you change it. The migration command must succeed before authentication, projects, credits, or scans can persist. The development launcher starts Next.js, the API documentation listener, and (when `REDIS_URL` is set) the BullMQ worker. Open `http://localhost:3000`; the API docs listener is at `http://localhost:4000/docs`.
 
-For account and project features, start PostgreSQL with `docker compose up -d`, apply the initial migration with `npm run db:migrate`, and configure `BETTER_AUTH_SECRET`. Email/password signup also requires working SMTP settings so verification emails can be sent. Google sign-in requires OAuth credentials in Google Cloud. The local Fastify listener on port 4000 is still available for the API starter; the account and project UI uses the same-origin Next.js API routes on port 3000.
+Email/password signup requires working SMTP credentials for email verification. Google sign-in requires OAuth credentials in Google Cloud. The local worker uses Redis at `REDIS_URL` and listens for health checks on port 8790.
 
-## Services
+## Vercel deployment
 
-- Web console: `http://localhost:3000`
-- API: `http://localhost:4000`
-- Swagger/OpenAPI docs: `http://localhost:4000/docs`
-- OpenAPI JSON: `http://localhost:4000/openapi.json`
+Use one Vercel project with **Root Directory** set to `apps/web` and the Next.js framework. The Next.js app and authenticated API routes deploy together under the same domain. `apps/web/vercel.json` also configures one internal Vercel Daemon (`passive-scan-worker`) that consumes BullMQ jobs; it is not a second public service.
 
-## Environment variables
+Configure these Vercel environment variables for **Production**:
 
 | Variable | Purpose |
 | --- | --- |
-| `DATABASE_URL` | PostgreSQL Prisma connection |
-| `REDIS_URL` | BullMQ/SSE Redis connection |
-| `API_PORT` | API listener port |
-| `WEB_ORIGIN` | Allowed frontend origin |
-| `BETTER_AUTH_SECRET` | Random session/auth secret (32+ characters) |
-| `BETTER_AUTH_URL` | Canonical app URL used for auth callbacks |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Optional Google OAuth credentials |
-| `NEXT_PUBLIC_GOOGLE_AUTH_ENABLED` | Show Google sign-in when credentials are configured |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | SMTP required for email verification |
-| `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` | Verified Stripe billing |
-| `PAYSTACK_SECRET_KEY` / `PAYSTACK_WEBHOOK_SECRET` | Verified Paystack billing |
+| `DATABASE_URL` | PostgreSQL connection string used by the app and worker |
+| `REDIS_URL` | Redis connection string used by the scan queue and rate limiter |
+| `BETTER_AUTH_SECRET` | Random session/auth secret, at least 32 characters |
+| `BETTER_AUTH_URL` | Canonical HTTPS application URL |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Email verification |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Optional Google OAuth |
+| `NEXT_PUBLIC_GOOGLE_AUTH_ENABLED` | Set to `true` only when Google OAuth is configured |
 
-Generate `BETTER_AUTH_SECRET` with `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"` and keep it out of source control. For Google OAuth, register `https://your-domain/api/auth/callback/google` as an authorized redirect URI, configure both Google credentials, and set `NEXT_PUBLIC_GOOGLE_AUTH_ENABLED=true`.
+Apply migrations from a machine that can reach the production database with `npm run db:migrate` before deploying. Scans are intentionally disabled on Vercel preview deployments and `vercel dev`, because Vercel Daemons run only for production deployments. For local scans, run `npm run dev` with valid PostgreSQL and Redis URLs.
 
-## Deploying on Vercel
+The Daemon is continuously provisioned in region `iad1` and consumes the Vercel plan's provisioned-memory quota while idle. Review [Vercel Daemon quotas](https://vercel.com/docs/daemons/limits) before enabling it on a quota-limited plan.
 
-Deploy this as one Vercel project with the project **Root Directory** set to `apps/web` and the Next.js framework selected. The project config is `apps/web/vercel.json`. Its build runs the shared and API workspace builds before Next.js. The Next.js deployment includes API functions at `/api/*`, so the frontend and API share one project and domain; this is one deployment, not one persistent Node.js process.
+## Scan safeguards and accounting
 
-Email/password authentication uses Better Auth sessions persisted in PostgreSQL. Email signup requires SMTP verification. Google sign-in appears when both OAuth credentials are set and `NEXT_PUBLIC_GOOGLE_AUTH_ENABLED=true`; configure the Google OAuth callback as `https://your-domain/api/auth/callback/google` (and the equivalent localhost callback for development). Configure `DATABASE_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, SMTP credentials, and the Google credentials in Vercel. Apply Prisma schema changes before deploying with `npm run db:migrate` from the repository root in an environment that can reach the database. Console pages require a valid session, and project create/list/scope data is persisted and isolated by owner.
+- Every scan requires a signed-in user, explicit authorization acknowledgement, an owned project, an allow-scope match, and public DNS resolution.
+- Explicit deny rules take precedence. Exact domain rules authorize only the exact domain; wildcard rules authorize the apex and its subdomains.
+- Private, loopback, link-local, metadata, reserved, and IPv4-mapped private destinations are blocked. TLS and HTTPS requests pin to the validated public address, use `HEAD`, and do not follow redirects.
+- Scan launch limits are separate from credits: five launches per user per minute and one launch per target every 30 seconds.
+- Each new account receives an idempotent 100-credit starter grant. A scan reserves credits transactionally before it is queued. Successful scans record settlement; terminal worker failures append an idempotent refund.
+- Scan logs, results, findings, and reports are persisted in PostgreSQL. The owner-authenticated SSE endpoint replays persisted logs and supports `Last-Event-ID`; reports are available as JSON and Markdown.
+- Vercel billing and top-ups are disabled. No payment confirmations or credit purchases are simulated.
 
-Scan, billing, credits, API-key, and webhook operations are not yet production features; scan execution remains disabled. The BullMQ worker is not a Vercel function; durable scan/job state and a separate worker are still required before enabling asynchronous scans.
+## API routes
 
-For local development, start Postgres with Docker, apply the schema using `npm run db:push`, fill in `.env`, then run `npm run dev`. The web app runs on port 3000 and the standalone API on port 4000.
+The same-origin API is documented at `/docs` and `/api/openapi.json`. The enabled routes include:
 
-## Safety model
+- `GET/POST /api/v1/projects`
+- `POST /api/v1/projects/:id/scopes`
+- `GET/POST /api/v1/scans`
+- `GET /api/v1/scans/:id`, `/logs`, `/stream`, and `/report`
+- `GET /api/v1/findings`
+- `GET /api/v1/credits/balance`
 
-Every scan requires a project scope, explicit authorization confirmation, DNS resolution checks, and in-scope validation. Private, loopback, link-local, metadata, and RFC1918 targets are blocked. Deep scans require project DNS verification. The engine performs read-only DNS, TLS, header, and certificate-transparency requests and never sends exploit traffic.
+Interactive routes require the Better Auth session cookie. Scan creation also requires a same-origin request and the authorization acknowledgement. The public API-key system is not enabled.

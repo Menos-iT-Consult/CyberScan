@@ -143,6 +143,7 @@ model Scan {
 
 model ScanLog {
   id        String   @id @default(uuid())
+  sequence  Int      @unique @default(autoincrement())
   scanId    String
   scan      Scan     @relation(fields: [scanId], references: [id], onDelete: Cascade)
   timestamp DateTime @default(now())
@@ -151,7 +152,7 @@ model ScanLog {
   message   String
   metadata  Json?
 
-  @@index([scanId, timestamp])
+  @@index([scanId, sequence])
 }
 
 model ScanResult {

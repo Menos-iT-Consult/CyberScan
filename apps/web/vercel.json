@@ -1,5 +1,21 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "buildCommand": "npm run build",
-  "framework": "nextjs"
+  "framework": "nextjs",
+  "daemons": {
+    "passive-scan-worker": {
+      "root": "../..",
+      "entrypoint": "apps/api/Dockerfile",
+      "instances": {
+        "iad1": 1
+      },
+      "livenessProbe": {
+        "httpGet": {
+          "port": 8790,
+          "path": "/health"
+        },
+        "initialDelaySeconds": 10
+      }
+    }
+  }
 }

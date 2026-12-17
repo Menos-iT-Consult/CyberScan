@@ -63,6 +63,24 @@ function createAuth() {
     secret,
     baseURL,
     database: prismaAdapter(prisma, { provider: "postgresql" }),
+    databaseHooks: {
+      user: {
+        create: {
+          after: async (user) => {
+            await prisma.creditLedger.createMany({
+              data: [{
+                userId: user.id,
+                delta: 100,
+                reason: "starter_grant",
+                referenceId: "starter",
+                idempotencyKey: `starter-grant:${user.id}`,
+              }],
+              skipDuplicates: true,
+            });
+          },
+        },
+      },
+    },
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: true,
