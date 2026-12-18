@@ -6,6 +6,7 @@ test("the runner registry only exposes enabled passive scan types", () => {
   assert.equal(getToolRunner("DNS")?.estimateCredits(), 1);
   assert.equal(getToolRunner("RDAP_ASN")?.estimateCredits(), 1);
   assert.equal(getToolRunner("TLS_HEADERS")?.estimateCredits(), 2);
+  assert.equal(getToolRunner("WEB_SECURITY")?.estimateCredits(), 3);
   assert.equal(getToolRunner("THEHARVESTER"), undefined);
   assert.equal(getToolRunner("WAPITI"), undefined);
 });
@@ -21,6 +22,12 @@ test("domain-only passive tools reject IP literals", async () => {
   assert.ok(runner);
   await assert.rejects(
     runner.validateTarget("192.168.1.2", [{ type: "ALLOW_CIDR", value: "192.168.1.0/24" }]),
+    /requires a domain name/i,
+  );
+  const webRunner = getToolRunner("WEB_SECURITY");
+  assert.ok(webRunner);
+  await assert.rejects(
+    webRunner.validateTarget("192.168.1.2", [{ type: "ALLOW_CIDR", value: "192.168.1.0/24" }]),
     /requires a domain name/i,
   );
 });

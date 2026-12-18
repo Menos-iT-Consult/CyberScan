@@ -5,6 +5,7 @@ import { getAuth, prisma } from "@cyberscan/api/auth";
 import { createDomainVerificationChallenge, verifyDomainTxtRecord } from "@cyberscan/api/domain-verification";
 import { loadRuntimeConfig } from "@cyberscan/core/config";
 import { ActiveScanDeniedError, assertActiveScanAuthorized } from "@cyberscan/core/policy/activeScanGate";
+import { assertVerifiedWebScanAllowed, VerifiedWebScanDeniedError } from "@cyberscan/core/policy/verifiedWebScanGate";
 import {
   EmptyMalwareUploadError,
   MalwareScanError,
@@ -12,7 +13,7 @@ import {
   MalwareUploadTooLargeError,
   scanUploadedStream,
 } from "@cyberscan/core/security/malwareScanner";
-import { consumeScanLaunchLimit, getScanQueue, publishScanLog, subscribeToScanLogs } from "@cyberscan/api/queue";
+import { consumeScanLaunchLimit, enqueueScan, isScanWorkerReady, publishScanLog, subscribeToScanLogs } from "@cyberscan/api/queue";
 import { getScanCost } from "@cyberscan/api/scan-cost";
 import { assertPublicResolution, normalizeTarget, validateScope } from "@cyberscan/api/scope";
 import { getActiveToolRunner, hasActiveToolRunners } from "@cyberscan/api/runners/active";
@@ -54,6 +55,16 @@ async function readJsonBody(req: NextApiRequest): Promise<unknown> {
 function sendError(res: NextApiResponse, status: number, error: string, message: string) {
   if (res.headersSent) return;
   res.status(status).json({ error, message });
+}
+
+function sendPersistedQueueError(res: NextApiResponse, scanId: string) {
+  if (res.headersSent) return;
+  res.status(503).json({
+    error: "QUEUE_UNAVAILABLE",
+    code: "QUEUE_UNAVAILABLE",
+    message: "The scan and credit hold were saved, but queue delivery failed. Retry with the same Idempotency-Key.",
+    jobId: scanId,
+  });
 }
 
 type AuthenticatedSession = {
@@ -256,7 +267,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (req.method === "GET") {
       const projects = await prisma.project.findMany({
         where: { userId: session.user.id },
-        select: { id: true, name: true, verifiedAt: true, scopes: true, createdAt: true },
+        select: { id: true, name: true, verifiedAt: true, dnsVerifiedAt: true, dnsVerificationMethod: true, scopes: true, createdAt: true },
         orderBy: { createdAt: "desc" },
       });
       res.status(200).json({ data: projects });
@@ -538,7 +549,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (req.method === "GET") {
       const project = await prisma.project.findFirst({
         where: { id: projectId, userId: session.user.id },
-        select: { activeScanEnabled: true, activeScanEnabledAt: true, dnsVerifiedAt: true },
+        select: { activeScanEnabled: true, activeScanEnabledAt: true, dnsVerifiedAt: true, dnsVerificationMethod: true },
       });
       if (!project) {
         sendError(res, 404, "NOT_FOUND", "Project not found.");
@@ -552,14 +563,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         sendError(res, 503, "SERVER_CONFIGURATION_INVALID", "Active scan policy is temporarily unavailable.");
         return;
       }
-      const dnsFresh = Boolean(project.dnsVerifiedAt
-        && Date.now() - project.dnsVerifiedAt.getTime() <= config.DNS_VERIFY_MAX_AGE_HOURS * 60 * 60 * 1000);
+      const dnsVerified = Boolean(project.dnsVerifiedAt && project.dnsVerificationMethod === "txt_record");
+      const dnsAgeMs = project.dnsVerifiedAt ? Date.now() - project.dnsVerifiedAt.getTime() : Number.POSITIVE_INFINITY;
+      const dnsFresh = dnsVerified && dnsAgeMs >= 0
+        && dnsAgeMs <= config.DNS_VERIFY_MAX_AGE_HOURS * 60 * 60 * 1000;
       res.status(200).json({
         activeScanEnabled: project.activeScanEnabled,
         activeScanEnabledAt: project.activeScanEnabledAt,
         gates: {
           serverEnabled: config.ALLOW_ACTIVE_SCANNERS,
-          dnsVerified: Boolean(project.dnsVerifiedAt),
+          dnsVerified,
           dnsVerificationFresh: dnsFresh,
           projectOptIn: project.activeScanEnabled,
           runnerRegistered: hasActiveToolRunners(),
@@ -1033,6 +1046,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       sendError(res, 422, "DOMAIN_REQUIRED", "This tool requires a domain name, not an IP address.");
       return;
     }
+    if (parsed.data.type === "WEB_SECURITY" && isIP(target) !== 0) {
+      sendError(res, 422, "DOMAIN_REQUIRED", "Verified web security checks require a domain name, not an IP address.");
+      return;
+    }
+    if (parsed.data.type === "WEB_SECURITY" && parsed.data.mode !== "PASSIVE") {
+      sendError(res, 422, "PASSIVE_MODE_REQUIRED", "Verified web security checks use passive, read-only requests only.");
+      return;
+    }
     const rawIdempotencyKey = req.headers["idempotency-key"];
     const clientIdempotencyKey = Array.isArray(rawIdempotencyKey) ? rawIdempotencyKey[0] : rawIdempotencyKey;
     if (!clientIdempotencyKey || !/^[A-Za-z0-9._:-]{1,128}$/.test(clientIdempotencyKey)) {
@@ -1072,6 +1093,26 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       }
       return;
     }
+    if (parsed.data.type === "WEB_SECURITY") {
+      try {
+        const policy = loadRuntimeConfig();
+        assertVerifiedWebScanAllowed({
+          project: {
+            dnsVerifiedAt: project.dnsVerifiedAt,
+            dnsVerificationMethod: project.dnsVerificationMethod,
+          },
+          maxAgeHours: policy.DNS_VERIFY_MAX_AGE_HOURS,
+        });
+      } catch (error) {
+        if (error instanceof VerifiedWebScanDeniedError) {
+          res.status(403).json({ error: "WEB_SECURITY_SCAN_DENIED", code: error.reason, message: error.message });
+          return;
+        }
+        console.error("Could not evaluate verified web scan policy", error);
+        sendError(res, 503, "WEB_SECURITY_POLICY_UNAVAILABLE", "DNS verification policy is temporarily unavailable.");
+        return;
+      }
+    }
     if (parsed.data.mode === "ACTIVE") {
       let policy;
       try {
@@ -1103,6 +1144,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         return;
       }
     }
+    try {
+      if (!(await isScanWorkerReady())) {
+        sendError(res, 503, "SCAN_WORKER_UNAVAILABLE", "Scan workers are not ready; no credits were reserved. Try again when the worker service is healthy.");
+        return;
+      }
+    } catch (error) {
+      console.error("Could not check scan worker readiness", error);
+      sendError(res, 503, "SCAN_WORKER_UNAVAILABLE", "Scan worker readiness could not be verified; no credits were reserved.");
+      return;
+    }
     const priorHold = await prisma.creditLedger.findUnique({
       where: { idempotencyKey: holdIdempotencyKey },
     });
@@ -1117,6 +1168,15 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         || JSON.stringify(priorScan.options ?? {}) !== JSON.stringify(parsed.data.options ?? {})) {
         sendError(res, 409, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different scan request.");
         return;
+      }
+      if (priorScan.status === "QUEUED") {
+        try {
+          await enqueueScan(priorScan.id, priorScan.mode === "ACTIVE" ? "active" : "passive");
+        } catch (error) {
+          console.error(`Could not re-enqueue persisted scan ${priorScan.id}`, error);
+          sendPersistedQueueError(res, priorScan.id);
+          return;
+        }
       }
       res.status(202).json({ jobId: priorScan.id, status: priorScan.status, creditsReserved: credits });
       return;
@@ -1150,11 +1210,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           if (existingHold.referenceId) {
             const existingScan = await transaction.scan.findFirst({
               where: { id: existingHold.referenceId, project: { userId: session.user.id } },
-              select: { projectId: true, target: true, type: true, mode: true, options: true },
+              select: { projectId: true, target: true, type: true, mode: true, options: true, status: true },
             });
             if (existingScan?.projectId === project.id && existingScan.target === target && existingScan.type === parsed.data.type && existingScan.mode === parsed.data.mode
               && JSON.stringify(existingScan.options ?? {}) === JSON.stringify(parsed.data.options ?? {})) {
-              return { kind: "existing" as const, scanId: existingHold.referenceId };
+              return { kind: "existing" as const, scanId: existingHold.referenceId, status: existingScan.status };
             }
           }
           return { kind: "conflict" as const };
@@ -1233,20 +1293,25 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         return;
       }
       if (reservation.kind === "existing") {
-        res.status(202).json({ jobId: reservation.scanId, status: "QUEUED", creditsReserved: credits });
+        if (reservation.status === "QUEUED") {
+          try {
+            await enqueueScan(reservation.scanId, parsed.data.mode === "ACTIVE" ? "active" : "passive");
+          } catch (error) {
+            console.error(`Could not re-enqueue persisted scan ${reservation.scanId}`, error);
+            sendPersistedQueueError(res, reservation.scanId);
+            return;
+          }
+        }
+        res.status(202).json({ jobId: reservation.scanId, status: reservation.status, creditsReserved: credits });
         return;
       }
       const scanId = reservation.scanId;
       try {
-        await getScanQueue(parsed.data.mode === "ACTIVE" ? "active" : "passive").add("scan", { scanId }, {
-          jobId: scanId,
-          attempts: 3,
-          backoff: { type: "exponential", delay: 2000 },
-          removeOnComplete: true,
-          removeOnFail: true,
-        });
+        await enqueueScan(scanId, parsed.data.mode === "ACTIVE" ? "active" : "passive");
       } catch (error) {
         console.error(`Scan ${scanId} was persisted but could not be queued immediately`, error);
+        sendPersistedQueueError(res, scanId);
+        return;
       }
       res.status(202).json({ jobId: scanId, status: "QUEUED", creditsReserved: credits });
       return;

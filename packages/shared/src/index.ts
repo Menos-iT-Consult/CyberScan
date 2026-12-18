@@ -21,6 +21,7 @@ export const createProjectSchema = z.object({
 export const scanTypeSchema = z.enum([
   "DNS",
   "TLS_HEADERS",
+  "WEB_SECURITY",
   "EMAIL_SECURITY",
   "RDAP_ASN",
   "ARCHIVE_URLS",
@@ -47,6 +48,9 @@ export const createScanSchema = z.object({
 }).superRefine((scan, context) => {
   if (scan.options && scan.type !== "EMAIL_SECURITY") {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["options"], message: "Options are only supported by email security checks." });
+  }
+  if (scan.type === "WEB_SECURITY" && scan.mode !== "PASSIVE") {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["mode"], message: "Verified web security checks are passive only." });
   }
 });
 

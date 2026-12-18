@@ -19,11 +19,15 @@ test("live OpenAPI document exposes the documented API routes and schemas", asyn
   assert.ok(document.paths["/v1/scans/upload"]?.post);
   assert.ok(document.components.schemas.ApiKeyCreate);
   assert.ok(document.components.schemas.ScanReport);
+  assert.ok(document.components.schemas.ScanResource);
   assert.ok(document.components.schemas.ActiveScanDenied);
+  assert.ok(document.components.schemas.VerifiedWebScanDenied);
   assert.ok(document.components.securitySchemes.bearerAuth);
   assert.ok(document.paths["/v1/scans"].post.security.some((scheme: Record<string, unknown>) => scheme.bearerAuth));
   assert.ok(document.tags.some((tag: { name: string }) => tag.name === "Scans"));
   assert.match(document.info.description, /X-RateLimit-Remaining/);
+  assert.match(document.info.description, /DNS TXT-verified web security posture/);
+  assert.ok(document.components.schemas.ScanRequest.properties.type.enum.includes("WEB_SECURITY"));
   assert.match(document.info.description, /```python/);
 });
 

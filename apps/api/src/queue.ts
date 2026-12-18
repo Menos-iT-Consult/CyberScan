@@ -7,6 +7,7 @@ const RATE_WINDOW_MS = 60_000;
 const RATE_LIMIT = 5;
 const TARGET_WINDOW_MS = 30_000;
 const TARGET_RATE_LIMIT = 1;
+const WORKER_HEARTBEAT_KEY = "cyberscan:scan-worker:ready";
 
 let connection: Redis | undefined;
 function getRedisConnection() {
@@ -23,6 +24,20 @@ export function getScanQueue(mode: "passive" | "active" = "passive") {
     queues.set(mode, selectedQueue);
   }
   return selectedQueue;
+}
+
+export async function isScanWorkerReady(): Promise<boolean> {
+  return (await getRedisConnection().exists(WORKER_HEARTBEAT_KEY)) > 0;
+}
+
+export async function enqueueScan(scanId: string, mode: "passive" | "active"): Promise<void> {
+  await getScanQueue(mode).add("scan", { scanId }, {
+    jobId: scanId,
+    attempts: 3,
+    backoff: { type: "exponential", delay: 2000 },
+    removeOnComplete: true,
+    removeOnFail: true,
+  });
 }
 
 export async function subscribeToScanLogs(scanId: string): Promise<Redis> {

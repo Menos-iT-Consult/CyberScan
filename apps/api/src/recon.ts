@@ -363,7 +363,7 @@ export function parseArchiveRows(body: unknown, target: string): { urls: { url: 
 }
 
 export async function runPassiveRecon(target: string, type: string, options: ScanOptions = {}): Promise<{ kind: string; payload: RecordMap }[]> {
-  if (!["DNS", "TLS_HEADERS", "EMAIL_SECURITY", "RDAP_ASN", "ARCHIVE_URLS"].includes(type)) {
+  if (!["DNS", "TLS_HEADERS", "WEB_SECURITY", "EMAIL_SECURITY", "RDAP_ASN", "ARCHIVE_URLS"].includes(type)) {
     throw new Error("This passive tool is not enabled.");
   }
   const addresses = await resolvePublicAddresses(target);
@@ -378,7 +378,10 @@ export async function runPassiveRecon(target: string, type: string, options: Sca
   }
   results.push({ kind: "DNS", payload: dns });
 
-  if (type === "TLS_HEADERS") {
+  if (type === "WEB_SECURITY") {
+    results.push({ kind: "WEB_SECURITY", payload: { method: "TLS handshake and HTTPS HEAD only; no crawling or payloads" } });
+  }
+  if (type === "TLS_HEADERS" || type === "WEB_SECURITY") {
     const address = addresses[0];
     if (!address) throw new Error("Target did not resolve to a public address.");
     results.push({ kind: "TLS", payload: await certificate(target, address.address) });

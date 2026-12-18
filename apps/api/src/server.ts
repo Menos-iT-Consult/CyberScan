@@ -4,6 +4,7 @@ import { loadRuntimeConfig } from "@cyberscan/core/config";
 import { isMalwareScannerReady } from "@cyberscan/core/security/malwareScanner";
 import { API_KEY_PREFIX } from "./api-keys.js";
 import { API_KEY_SCOPES } from "@cyberscan/shared";
+import { isScanWorkerReady } from "./queue.js";
 
 const apiDescription = [
   "Authenticated APIs for authorized, scope-limited reconnaissance and malware screening.",
@@ -16,10 +17,14 @@ const apiDescription = [
   "| --- | ---: |",
   "| DNS, email security, RDAP/ASN | 1 |",
   "| TLS and HTTP headers, archived URLs | 2 |",
+  "| DNS TXT-verified web security posture | 3 |",
   "| Uploaded-file malware screening | 1 |",
-  "Credits are reserved before work starts and refunded after internal worker failures. Scan launch burst limits are separate from credits; successful scan responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` headers.",
+  "Credits are reserved before work starts and refunded after internal worker failures. DNS TXT-verified web security checks perform DNS lookups, a TLS handshake, and one HTTPS HEAD request only; they do not crawl, fuzz, or send exploit payloads. Worker readiness is checked before reserving credits; unavailable workers return 503. Scan launch burst limits are separate from credits; successful scan responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` headers.",
   "### Idempotency and asynchronous scans",
   "Supply an `Idempotency-Key` to `POST /v1/scans`. Reuse it only when retrying the same request. Scan creation returns `202 Accepted` with a `jobId`; poll the scan resource or connect to its SSE stream for progress. Reports are available as JSON or Markdown.",
+  "### DNS-verified web posture example",
+  "Use `type: \"WEB_SECURITY\"` for the 3-credit posture review. The project must have a fresh `txt_record` ownership verification, the target must be an in-scope domain resolving only to public addresses, and the requester must confirm authorization. It performs DNS lookups, a TLS handshake, and a single HTTPS HEAD request; it does not crawl or send exploit payloads.",
+  "```json\n{\"projectId\":\"<PROJECT_UUID>\",\"target\":\"example.com\",\"type\":\"WEB_SECURITY\",\"authorization\":{\"authorized\":true,\"acceptedTermsAt\":\"<ISO_TIMESTAMP>\"}}\n```",
   "### Live log events",
   "The scan stream emits `log` events with a JSON payload containing `id`, `sequence`, `timestamp`, `level`, `stage`, `message`, and optional `metadata`. Persisted events are replayed when a client reconnects.",
   "### Request examples",
@@ -52,7 +57,7 @@ await fastify.register(swagger, {
       { name: "Scans", description: "Create, list, and stream authorized scan jobs." },
       { name: "Reports", description: "Persisted scan logs, findings, and report exports." },
       { name: "Credits", description: "Credit balance and ledger." },
-      { name: "Health", description: "Service and malware-scanner readiness." },
+      { name: "Health", description: "Service, scan-worker, and malware-scanner readiness." },
     ],
     components: {
       securitySchemes: {
@@ -123,6 +128,8 @@ const openApi = {
           id: { type: "string", format: "uuid" },
           name: { type: "string" },
           verifiedAt: { type: ["string", "null"], format: "date-time" },
+          dnsVerifiedAt: { type: ["string", "null"], format: "date-time" },
+          dnsVerificationMethod: { type: "string", enum: ["none", "txt_record"] },
           scopes: { type: "array", items: { $ref: "#/components/schemas/ScopeRule" } },
           createdAt: { type: "string", format: "date-time" },
         },
@@ -133,7 +140,7 @@ const openApi = {
         properties: {
           projectId: { type: "string", format: "uuid" },
           target: { type: "string", example: "example.com" },
-          type: { type: "string", enum: ["DNS", "TLS_HEADERS", "EMAIL_SECURITY", "RDAP_ASN", "ARCHIVE_URLS"] },
+          type: { type: "string", enum: ["DNS", "TLS_HEADERS", "WEB_SECURITY", "EMAIL_SECURITY", "RDAP_ASN", "ARCHIVE_URLS"], description: "WEB_SECURITY costs 3 credits, is passive-only, and requires fresh DNS TXT ownership verification." },
           mode: {
             type: "string",
             enum: ["PASSIVE", "ACTIVE"],
@@ -161,24 +168,24 @@ const openApi = {
         required: ["jobId", "status", "creditsReserved"],
         properties: {
           jobId: { type: "string", format: "uuid" },
-          status: { type: "string", const: "QUEUED" },
+          status: { type: "string", enum: ["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"] },
           creditsReserved: { type: "integer", minimum: 1 },
         },
-        ScanResource: {
+      },
+      ScanResource: {
           type: "object",
           required: ["id", "projectId", "target", "type", "mode", "status", "createdAt"],
           properties: {
             id: { type: "string", format: "uuid" },
             projectId: { type: "string", format: "uuid" },
             target: { type: "string" },
-            type: { type: "string", enum: ["DNS", "TLS_HEADERS", "EMAIL_SECURITY", "RDAP_ASN", "ARCHIVE_URLS", "FILE_SCAN"] },
+            type: { type: "string", enum: ["DNS", "TLS_HEADERS", "WEB_SECURITY", "EMAIL_SECURITY", "RDAP_ASN", "ARCHIVE_URLS", "FILE_SCAN"] },
             mode: { type: "string", enum: ["PASSIVE", "ACTIVE"] },
             status: { type: "string", enum: ["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"] },
             createdAt: { type: "string", format: "date-time" },
             completedAt: { type: ["string", "null"], format: "date-time" },
             error: { type: ["string", "null"] },
           },
-        },
       },
       ScanLog: {
         type: "object",
@@ -227,6 +234,15 @@ const openApi = {
         properties: {
           error: { type: "string", const: "ACTIVE_SCAN_DENIED" },
           code: { type: "string", enum: ["GLOBAL_DISABLED", "OUT_OF_SCOPE", "OPT_IN_REQUIRED", "DNS_UNVERIFIED", "DNS_VERIFICATION_EXPIRED"] },
+          message: { type: "string" },
+        },
+      },
+      VerifiedWebScanDenied: {
+        type: "object",
+        required: ["error", "code", "message"],
+        properties: {
+          error: { type: "string", const: "WEB_SECURITY_SCAN_DENIED" },
+          code: { type: "string", enum: ["DNS_UNVERIFIED", "DNS_VERIFICATION_EXPIRED", "DNS_VERIFICATION_METHOD_UNSUPPORTED"] },
           message: { type: "string" },
         },
       },
@@ -512,7 +528,7 @@ const openApi = {
       post: {
         tags: ["Scans"],
         summary: "Queue an authorized scan",
-        description: "Runs DNS (1 credit), email security (1), RDAP/ASN (1), TLS/HTTP headers (2), or archived URL lookup (2). Requires project scope membership, public-address validation, explicit authorization, and an Idempotency-Key. The job is asynchronous and returns 202. Active mode remains default-deny unless the server flag, project opt-in, recent DNS TXT verification, scope/SSRF checks, and a matching registered active runner all pass; denials occur before the credit hold.",
+        description: "Runs DNS (1 credit), email security (1), RDAP/ASN (1), TLS/HTTP headers (2), archived URL lookup (2), or DNS TXT-verified web security posture (3). The web posture check requires fresh DNS TXT verification and is limited to DNS lookups, a TLS handshake, and one HTTPS HEAD request. Requires project scope membership, public-address validation, explicit authorization, and an Idempotency-Key. The job is asynchronous and returns 202. Active mode remains default-deny unless the server flag, project opt-in, recent DNS TXT verification, scope/SSRF checks, and a matching registered active runner all pass; denials occur before the credit hold.",
         security: [{ sessionCookie: [] }, { bearerAuth: [] }],
         parameters: [{
           name: "Idempotency-Key",
@@ -536,10 +552,11 @@ const openApi = {
           "202": { description: "Durably queued scan", content: { "application/json": { schema: { $ref: "#/components/schemas/ScanAccepted" } } } },
           "402": { description: "Insufficient credits", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
           "403": {
-            description: "Target is outside scope or active scan policy denied. Active denial codes: GLOBAL_DISABLED, OUT_OF_SCOPE, OPT_IN_REQUIRED, DNS_UNVERIFIED, DNS_VERIFICATION_EXPIRED.",
-            content: { "application/json": { schema: { oneOf: [{ $ref: "#/components/schemas/ActiveScanDenied" }, { $ref: "#/components/schemas/Error" }] } } },
+            description: "Target is outside scope, active scan policy denied, or fresh DNS TXT verification is missing. Web-scan denial codes: DNS_UNVERIFIED, DNS_VERIFICATION_EXPIRED, DNS_VERIFICATION_METHOD_UNSUPPORTED.",
+            content: { "application/json": { schema: { oneOf: [{ $ref: "#/components/schemas/ActiveScanDenied" }, { $ref: "#/components/schemas/VerifiedWebScanDenied" }, { $ref: "#/components/schemas/Error" }] } } },
           },
           "422": { description: "Invalid or disabled scan type, unsupported target, or invalid options" },
+          "503": { description: "SCAN_WORKER_UNAVAILABLE or queue delivery failure. Retry with the same Idempotency-Key; a persisted scan may already have a credit hold." },
           "429": {
             description: "Scan launch rate limit or per-project active concurrency limit exceeded",
             headers: {
@@ -554,9 +571,9 @@ const openApi = {
     "/health": {
       get: {
         tags: ["Health"],
-        summary: "Check API and malware scanner readiness",
-        description: "Reports ClamAV enabled/ready state. Returns 503 when ClamAV is configured as enabled but cannot provide a readiness response.",
-        responses: { "200": { description: "API ready" }, "503": { description: "ClamAV unavailable or server configuration invalid" } },
+        summary: "Check API, scan worker, and malware scanner readiness",
+        description: "Reports scan-worker and ClamAV readiness. Returns 503 when scan workers are unavailable or ClamAV is configured as enabled but cannot provide a readiness response.",
+        responses: { "200": { description: "API, scan workers, and configured malware scanner are ready" }, "503": { description: "Scan worker unavailable, ClamAV unavailable, or server configuration invalid" } },
       },
     },
     "/v1/scans/{id}": {
@@ -645,10 +662,13 @@ fastify.get("/health", async (_request, reply) => {
   try {
     const config = loadRuntimeConfig();
     const clamavReady = await isMalwareScannerReady(config);
-    if (config.CLAMAV_ENABLED && !clamavReady) reply.code(503);
+    const scanWorkerReady = await isScanWorkerReady();
+    const ready = scanWorkerReady && (!config.CLAMAV_ENABLED || clamavReady);
+    if (!ready) reply.code(503);
     return {
-      ok: !config.CLAMAV_ENABLED || clamavReady,
+      ok: ready,
       service: "cyberscan-api",
+      scanWorker: { ready: scanWorkerReady },
       malwareScanner: { enabled: config.CLAMAV_ENABLED, ready: clamavReady },
       timestamp: new Date().toISOString(),
     };

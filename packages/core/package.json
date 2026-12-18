@@ -18,6 +18,10 @@
       "types": "./dist/policy/activeScanGate.d.ts",
       "import": "./dist/policy/activeScanGate.js"
     },
+    "./policy/verifiedWebScanGate": {
+      "types": "./dist/policy/verifiedWebScanGate.d.ts",
+      "import": "./dist/policy/verifiedWebScanGate.js"
+    },
     "./security/malwareScanner": {
       "types": "./dist/security/malwareScanner.d.ts",
       "import": "./dist/security/malwareScanner.js"

@@ -10,7 +10,7 @@ import {
   type ScopeRule,
 } from "./scope.js";
 
-const enabledToolTypes = ["DNS", "TLS_HEADERS", "EMAIL_SECURITY", "RDAP_ASN", "ARCHIVE_URLS"] as const;
+const enabledToolTypes = ["DNS", "TLS_HEADERS", "WEB_SECURITY", "EMAIL_SECURITY", "RDAP_ASN", "ARCHIVE_URLS"] as const;
 export type EnabledToolType = (typeof enabledToolTypes)[number];
 export type ToolJob = {
   scanId: string;
@@ -41,7 +41,7 @@ function createPassiveRunner(type: EnabledToolType): ToolRunner {
     async validateTarget(input, scopes) {
       const target = normalizeTarget(input);
       if (!target) throw new Error("Stored scan target is invalid.");
-      if ((type === "EMAIL_SECURITY" || type === "ARCHIVE_URLS") && isIP(target) !== 0) {
+      if ((type === "EMAIL_SECURITY" || type === "ARCHIVE_URLS" || type === "WEB_SECURITY") && isIP(target) !== 0) {
         throw new Error(`${type} requires a domain name.`);
       }
       const scope = validateScope(target, scopes);

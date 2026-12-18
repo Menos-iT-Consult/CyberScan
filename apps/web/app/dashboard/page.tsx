@@ -11,6 +11,7 @@ function getScanLabel(type: string) {
   switch (type) {
     case "DNS": return "DNS";
     case "TLS_HEADERS": return "TLS & headers";
+    case "WEB_SECURITY": return "Verified web security";
     case "EMAIL_SECURITY": return "Email security";
     case "RDAP_ASN": return "RDAP / ASN";
     case "ARCHIVE_URLS": return "Archive URLs";

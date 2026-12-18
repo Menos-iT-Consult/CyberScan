@@ -40,3 +40,22 @@ test("file uploads cannot be dispatched through the remote scan endpoint", () =>
   });
   assert.equal(parsed.success, false);
 });
+
+test("DNS-verified web security checks remain passive and are accepted by the shared schema", () => {
+  const parsed = createScanSchema.safeParse({
+    projectId: "00000000-0000-4000-8000-000000000001",
+    target: "example.com",
+    type: "WEB_SECURITY",
+    authorization: { authorized: true, acceptedTermsAt: new Date().toISOString() },
+  });
+  assert.equal(parsed.success, true);
+
+  const activeParsed = createScanSchema.safeParse({
+    projectId: "00000000-0000-4000-8000-000000000001",
+    target: "example.com",
+    type: "WEB_SECURITY",
+    mode: "ACTIVE",
+    authorization: { authorized: true, acceptedTermsAt: new Date().toISOString() },
+  });
+  assert.equal(activeParsed.success, false);
+});

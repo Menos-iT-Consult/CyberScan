@@ -13,7 +13,7 @@ type Scan = {
   projectId: string;
   project: { name: string };
   target: string;
-  type: "DNS" | "TLS_HEADERS" | "EMAIL_SECURITY" | "RDAP_ASN" | "ARCHIVE_URLS" | "FILE_SCAN";
+  type: "DNS" | "TLS_HEADERS" | "WEB_SECURITY" | "EMAIL_SECURITY" | "RDAP_ASN" | "ARCHIVE_URLS" | "FILE_SCAN";
   status: string;
   createdAt: string;
   report: { executiveSummary: string } | null;
@@ -31,6 +31,7 @@ function getScanLabel(type: Scan["type"]) {
   switch (type) {
     case "DNS": return "DNS · 1 credit";
     case "TLS_HEADERS": return "TLS & headers · 2 credits";
+    case "WEB_SECURITY": return "Verified web security · 3 credits";
     case "EMAIL_SECURITY": return "Email security · 1 credit";
     case "RDAP_ASN": return "RDAP / ASN · 1 credit";
     case "ARCHIVE_URLS": return "Archive URLs · 2 credits";
@@ -43,7 +44,7 @@ export default function ScansPage() {
   const [scans, setScans] = useState<Scan[]>([]);
   const [projectId, setProjectId] = useState("");
   const [target, setTarget] = useState("");
-  const [type, setType] = useState<"DNS" | "TLS_HEADERS">("DNS");
+  const [type, setType] = useState<"DNS" | "TLS_HEADERS" | "WEB_SECURITY">("DNS");
   const [authorized, setAuthorized] = useState(false);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -51,6 +52,7 @@ export default function ScansPage() {
   const [gateStatus, setGateStatus] = useState<GateStatus | null>(null);
   const [gateStatusError, setGateStatusError] = useState("");
   const idempotencyKey = useRef<string | null>(null);
+  const dnsTxtReady = Boolean(gateStatus?.gates.dnsVerified && gateStatus.gates.dnsVerificationFresh);
 
   const refresh = useCallback(async () => {
     try {
@@ -117,7 +119,7 @@ export default function ScansPage() {
       });
       const payload = await response.json();
       if (!response.ok) {
-        idempotencyKey.current = null;
+        if (response.status !== 503) idempotencyKey.current = null;
         throw new Error(payload.message ?? payload.error ?? "Could not queue scan.");
       }
       idempotencyKey.current = null;
@@ -134,7 +136,7 @@ export default function ScansPage() {
   return (
     <div className="min-w-0 p-4 sm:p-6">
       <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
-        <div><h1 className="text-lg font-semibold">Passive scans</h1><p className="text-xs text-gray-500">Authorized DNS, email, RDAP/ASN, TLS/header, and archive checks, with persisted logs and reports.</p></div>
+        <div><h1 className="text-lg font-semibold">Passive scans</h1><p className="text-xs text-gray-500">Authorized DNS, email, RDAP/ASN, TLS/header, archive, and DNS-verified web posture checks. No crawling or exploit payloads.</p></div>
         <span className="rounded-full border border-line px-3 py-1.5 text-xs text-gray-400">Active scanners disabled</span>
       </header>
 
@@ -163,16 +165,18 @@ export default function ScansPage() {
             <input required value={target} onChange={(event) => { idempotencyKey.current = null; setTarget(event.target.value); }} maxLength={253} className="mt-2 w-full rounded-md border border-line bg-ink px-3 py-2.5 font-mono text-gray-100" placeholder="example.com" />
           </label>
           <label className="text-sm text-gray-400">Check
-            <select value={type} onChange={(event) => { idempotencyKey.current = null; setType(event.target.value as "DNS" | "TLS_HEADERS"); }} className="mt-2 w-full rounded-md border border-line bg-ink px-3 py-2.5 text-gray-100">
+            <select value={type} onChange={(event) => { idempotencyKey.current = null; setType(event.target.value as "DNS" | "TLS_HEADERS" | "WEB_SECURITY"); }} className="mt-2 w-full rounded-md border border-line bg-ink px-3 py-2.5 text-gray-100">
               <option value="DNS">DNS records · 1 credit</option>
               <option value="TLS_HEADERS">TLS & HTTP headers · 2 credits</option>
+              <option value="WEB_SECURITY">Verified web security posture · 3 credits</option>
             </select>
           </label>
-          <button type="submit" disabled={submitting || !projectId || !authorized} className="flex items-center justify-center gap-2 rounded-md bg-amber px-4 py-2.5 text-sm font-semibold text-amber-contrast hover:bg-amber-hover disabled:cursor-not-allowed disabled:opacity-50">
+          <button type="submit" disabled={submitting || !projectId || !authorized || (type === "WEB_SECURITY" && !dnsTxtReady)} className="flex items-center justify-center gap-2 rounded-md bg-amber px-4 py-2.5 text-sm font-semibold text-amber-contrast hover:bg-amber-hover disabled:cursor-not-allowed disabled:opacity-50">
             {submitting ? <LoaderCircle size={16} className="animate-spin" /> : <Radar size={16} />}
             Queue scan
           </button>
         </div>
+        {type === "WEB_SECURITY" && <div className="mb-4 space-y-2"><span className="inline-flex items-center gap-1.5 rounded-full border border-amber/30 px-2.5 py-1 text-[11px] font-medium text-amber"><LockKeyhole size={12}/>DNS Verified Only</span><p role="status" className="rounded-md border border-amber/20 bg-amber/5 px-3 py-2 text-xs text-amber">{dnsTxtReady ? "DNS TXT ownership verification is fresh. This check is limited to DNS records, a TLS handshake, and one HTTPS HEAD request." : "DNS TXT verification is required and must be fresh before this check can be launched."}</p></div>}
         <label className="flex items-start gap-2 text-xs leading-5 text-gray-400">
           <input type="checkbox" checked={authorized} onChange={(event) => setAuthorized(event.target.checked)} className="mt-1 accent-amber" />
           I confirm I am authorized to assess this target and it is included in this project&apos;s allow scope. Checks are read-only and block private or non-public IP destinations.

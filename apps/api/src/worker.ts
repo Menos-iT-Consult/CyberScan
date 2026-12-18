@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { isIP } from "node:net";
 import { Prisma, ScanStatus } from "@prisma/client";
 import { Worker, Queue } from "bullmq";
 import { prisma } from "./prisma.js";
@@ -8,6 +9,7 @@ import { getToolRunner } from "./tool-registry.js";
 import { scanOptionsSchema } from "@cyberscan/shared";
 import { loadRuntimeConfig } from "@cyberscan/core/config";
 import { ActiveScanDeniedError, assertActiveScanAuthorized } from "@cyberscan/core/policy/activeScanGate";
+import { assertVerifiedWebScanAllowed } from "@cyberscan/core/policy/verifiedWebScanGate";
 import { isMalwareScannerReady } from "@cyberscan/core/security/malwareScanner";
 import { getActiveToolRunner, type ActiveToolRunner } from "./runners/active/index.js";
 import { assertPublicResolution, normalizeTarget, validateScope } from "./scope.js";
@@ -17,6 +19,8 @@ import type { ReconResult } from "./report.js";
 
 const PASSIVE_QUEUE_NAME = "scans:passive";
 const ACTIVE_QUEUE_NAME = "scans:active";
+const WORKER_HEARTBEAT_KEY = "cyberscan:scan-worker:ready";
+const WORKER_HEARTBEAT_TTL_SECONDS = 30;
 const redisUrl = process.env.REDIS_URL;
 if (!redisUrl) throw new Error("REDIS_URL must be configured for the scan worker.");
 const concurrency = Number(process.env.WORKER_CONCURRENCY ?? 2);
@@ -28,6 +32,16 @@ const connection = createRedisConnection(redisUrl);
 const publisher = createRedisConnection(redisUrl);
 const passiveQueue = new Queue(PASSIVE_QUEUE_NAME, { connection });
 const activeQueue = new Queue(ACTIVE_QUEUE_NAME, { connection });
+const readyWorkers = new Set<"PASSIVE" | "ACTIVE">();
+
+async function publishWorkerHeartbeat() {
+  if (readyWorkers.size !== 2 || connection.status !== "ready") return;
+  try {
+    await publisher.set(WORKER_HEARTBEAT_KEY, "ready", "EX", WORKER_HEARTBEAT_TTL_SECONDS);
+  } catch (error) {
+    console.error("Could not publish scan worker readiness", error);
+  }
+}
 
 async function publishLog(scanId: string, log: {
   id: string;
@@ -80,6 +94,31 @@ async function processScan(scanId: string, queueMode: "PASSIVE" | "ACTIVE") {
   if (!scan || scan.status === ScanStatus.SUCCEEDED || scan.status === ScanStatus.FAILED || scan.status === ScanStatus.CANCELLED) return;
 
   if (scan.mode !== queueMode) throw new Error("Scan mode does not match its BullMQ queue.");
+  if (scan.type === "WEB_SECURITY") {
+    let webScanDenied: string | null = null;
+    try {
+      if (scan.mode !== "PASSIVE") throw new Error("WEB_SECURITY_PASSIVE_MODE_REQUIRED");
+      const policy = loadRuntimeConfig();
+      const target = normalizeTarget(scan.target);
+      if (!target || isIP(target) !== 0) throw new Error("DOMAIN_REQUIRED");
+      const scope = validateScope(target, scan.project.scopes);
+      if (!scope.allowed) throw new Error("OUT_OF_SCOPE");
+      await assertPublicResolution(target);
+      assertVerifiedWebScanAllowed({
+        project: {
+          dnsVerifiedAt: scan.project.dnsVerifiedAt,
+          dnsVerificationMethod: scan.project.dnsVerificationMethod,
+        },
+        maxAgeHours: policy.DNS_VERIFY_MAX_AGE_HOURS,
+      });
+    } catch (error) {
+      webScanDenied = error instanceof Error ? error.message : "WEB_SECURITY_POLICY_UNAVAILABLE";
+    }
+    if (webScanDenied) {
+      await refundFailedScan(scanId, `Verified web security authorization was denied: ${webScanDenied}`);
+      return;
+    }
+  }
   let activeRunner: ActiveToolRunner | undefined;
   let activeScanConcurrencyLimit: number | null = null;
   if (scan.mode === "ACTIVE") {
@@ -329,18 +368,27 @@ function createWorker(queueName: string, mode: "PASSIVE" | "ACTIVE") {
   connection,
   concurrency,
   });
+  worker.on("ready", () => {
+    readyWorkers.add(mode);
+    void publishWorkerHeartbeat();
+  });
   worker.on("failed", (job, error) => {
     if (!job || job.attemptsMade < (job.opts.attempts ?? 1)) return;
     void refundFailedScan(job.data.scanId, error.message).catch((failure) => {
       console.error(`Could not finalize failed scan ${job.data.scanId}`, failure);
     });
   });
-  worker.on("error", (error) => console.error(`BullMQ ${mode.toLowerCase()} worker error`, error));
+  worker.on("error", (error) => {
+    readyWorkers.delete(mode);
+    console.error(`BullMQ ${mode.toLowerCase()} worker error`, error);
+  });
   return worker;
 }
 
 const passiveWorker = createWorker(PASSIVE_QUEUE_NAME, "PASSIVE");
 const activeWorker = createWorker(ACTIVE_QUEUE_NAME, "ACTIVE");
+const heartbeatTimer = setInterval(() => void publishWorkerHeartbeat(), 10_000);
+heartbeatTimer.unref();
 
 let reconciliationRunning = false;
 async function enqueuePersistedScans() {
@@ -394,11 +442,19 @@ const healthServer = createServer(async (request, response) => {
   try {
     const config = loadRuntimeConfig();
     const clamavReady = await isMalwareScannerReady(config);
-    response.statusCode = config.CLAMAV_ENABLED && !clamavReady ? 503 : 200;
+    const [redisReady, databaseReady] = await Promise.all([
+      connection.ping().then((result) => result === "PONG"),
+      prisma.$queryRaw`SELECT 1`.then(() => true),
+    ]);
+    const queuesReady = readyWorkers.size === 2;
+    const ready = redisReady && databaseReady && queuesReady && (!config.CLAMAV_ENABLED || clamavReady);
+    response.statusCode = ready ? 200 : 503;
     response.setHeader("Content-Type", "application/json; charset=utf-8");
     response.end(JSON.stringify({
-      ok: !config.CLAMAV_ENABLED || clamavReady,
+      ok: ready,
       service: "cyberscan-worker",
+      dependencies: { redis: redisReady, database: databaseReady },
+      scanQueues: { passive: readyWorkers.has("PASSIVE"), active: readyWorkers.has("ACTIVE") },
       malwareScanner: { enabled: config.CLAMAV_ENABLED, ready: clamavReady },
       timestamp: new Date().toISOString(),
     }));
@@ -416,6 +472,7 @@ reconciliationTimer.unref();
 
 async function shutdown() {
   clearInterval(reconciliationTimer);
+  clearInterval(heartbeatTimer);
   await Promise.all([passiveWorker.close(), activeWorker.close()]);
   await Promise.all([passiveQueue.close(), activeQueue.close()]);
   await Promise.all([connection.quit(), publisher.quit()]);

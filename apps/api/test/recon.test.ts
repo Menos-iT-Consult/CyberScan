@@ -9,6 +9,7 @@ test("scan pricing only enables the approved passive tools", () => {
   assert.equal(getScanCost("EMAIL_SECURITY"), 1);
   assert.equal(getScanCost("RDAP_ASN"), 1);
   assert.equal(getScanCost("TLS_HEADERS"), 2);
+  assert.equal(getScanCost("WEB_SECURITY"), 3);
   assert.equal(getScanCost("ARCHIVE_URLS"), 2);
   assert.equal(getScanCost("DEEP"), null);
 });
@@ -44,4 +45,27 @@ test("email findings preserve the tool and DNS location in generated reports", (
     "_dmarc.example.com TXT",
     "selector1._domainkey.example.com",
   ]);
+});
+
+test("verified web security findings generate targeted suggestions from bounded observations", () => {
+  const report = buildReport("scan-id", "example.com", [
+    { kind: "WEB_SECURITY", payload: { method: "TLS handshake and HTTPS HEAD only" } },
+    { kind: "TLS", payload: { authorized: true, protocol: "TLSv1.1", validTo: new Date(Date.now() + 20 * 86_400_000).toISOString() } },
+    {
+      kind: "HTTP_HEADERS",
+      payload: {
+        headers: {
+          "strict-transport-security": "max-age=3600",
+          "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'",
+          server: "example-server",
+        },
+      },
+    },
+  ]);
+
+  assert.ok(report.findings.some((finding) => finding.tool === "WEB_SECURITY" && finding.title === "CSP allows unsafe script execution sources"));
+  assert.ok(report.findings.some((finding) => finding.title === "TLS certificate expires soon"));
+  assert.ok(report.findings.some((finding) => finding.title === "Obsolete TLS protocol negotiated"));
+  assert.ok(report.suggestions.includes("Renew the certificate before its expiry and confirm automated renewal is operating correctly."));
+  assert.ok(report.suggestions.every((suggestion) => report.findings.some((finding) => finding.remediation === suggestion)));
 });
