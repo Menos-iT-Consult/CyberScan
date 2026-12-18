@@ -28,7 +28,7 @@ type ToolId = (typeof tools)[number]["id"];
 export default function ToolsContent() {
   const [selected, setSelected] = useState<ToolId>("jwt");
   return (
-    <div className="mx-auto max-w-6xl p-6">
+    <div className="mx-auto min-w-0 max-w-6xl p-4 sm:p-6">
       <header className="mb-6">
         <div className="flex items-center gap-2">
           <Wrench size={18} className="text-gray-400" />

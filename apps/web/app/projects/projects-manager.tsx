@@ -64,7 +64,7 @@ export default function ProjectsManager() {
   }
 
   return (
-    <div className="p-6">
+    <div className="min-w-0 p-4 sm:p-6">
       <header className="mb-6"><h1 className="text-lg font-semibold">Projects & scope</h1><p className="text-xs text-gray-500">Projects are private to your account. Define the assets you are authorized to assess.</p></header>
       {error && <p role="alert" className="mb-5 rounded-md border border-rose-500/30 bg-panel p-4 text-sm text-rose-400">{error}</p>}
       <form onSubmit={createProject} className="mb-6 grid gap-4 rounded-lg border border-line bg-panel p-5 md:grid-cols-[1fr_1fr_auto] md:items-end">
@@ -78,8 +78,8 @@ export default function ProjectsManager() {
         {loading ? <div className="rounded-lg border border-line bg-panel p-6 text-sm text-gray-500">Loading your projects…</div> :
           projects.length === 0 ? <div className="grid min-h-56 place-items-center rounded-lg border border-line bg-panel text-center"><div><Globe2 className="mx-auto text-gray-600" size={28}/><p className="mt-3 text-sm text-gray-400">No projects yet</p><p className="mt-1 text-xs text-gray-600">Create a project to store its authorization scope.</p></div></div> :
             projects.map((project) => <article key={project.id} className="rounded-lg border border-line bg-panel">
-              <div className="flex items-center justify-between border-b border-line p-5"><div className="flex items-center gap-3"><div className="grid size-10 place-items-center rounded-md bg-muted"><Globe2 className="text-gray-300" size={18}/></div><div><h2 className="text-sm font-medium">{project.name}</h2><p className="mt-1 text-xs text-gray-500">{project.scopes.length} scope rule{project.scopes.length === 1 ? "" : "s"}</p></div></div><span className={`flex items-center gap-1 rounded-full px-2 py-1 text-xs ${project.verifiedAt ? "bg-emerald/10 text-emerald" : "bg-muted text-gray-400"}`}><ShieldCheck size={12}/>{project.verifiedAt ? "DNS verified" : "Not verified"}</span></div>
-              <ul className="space-y-2 p-5">{project.scopes.map((scope) => <li key={scope.id} className="flex items-center justify-between rounded-md border border-line px-3 py-2 font-mono text-xs"><span>{scope.value}</span><span className={scope.type.startsWith("ALLOW") ? "text-emerald" : "text-rose-400"}>{scope.type.replace("_", " ")}</span></li>)}</ul>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-4 sm:p-5"><div className="flex min-w-0 items-center gap-3"><div className="grid size-10 shrink-0 place-items-center rounded-md bg-muted"><Globe2 className="text-gray-300" size={18}/></div><div className="min-w-0"><h2 className="break-words text-sm font-medium">{project.name}</h2><p className="mt-1 text-xs text-gray-500">{project.scopes.length} scope rule{project.scopes.length === 1 ? "" : "s"}</p></div></div><span className={`flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-xs ${project.verifiedAt ? "bg-emerald/10 text-emerald" : "bg-muted text-gray-400"}`}><ShieldCheck size={12}/>{project.verifiedAt ? "DNS verified" : "Not verified"}</span></div>
+              <ul className="space-y-2 p-4 sm:p-5">{project.scopes.map((scope) => <li key={scope.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-line px-3 py-2 font-mono text-xs"><span className="min-w-0 break-all">{scope.value}</span><span className={`shrink-0 ${scope.type.startsWith("ALLOW") ? "text-emerald" : "text-rose-400"}`}>{scope.type.replace("_", " ")}</span></li>)}</ul>
             </article>)}
       </div>
     </div>

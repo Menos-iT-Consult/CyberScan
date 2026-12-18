@@ -68,6 +68,11 @@
 }
 
 * { box-sizing: border-box; }
+html,
+body {
+  width: 100%;
+  overflow-x: clip;
+}
 html { background: var(--canvas); }
 body {
   margin: 0;

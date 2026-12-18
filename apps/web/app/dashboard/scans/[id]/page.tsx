@@ -150,7 +150,7 @@ export default function ScanDetailPage() {
     : [];
 
   return (
-    <div className="p-6">
+    <div className="min-w-0 p-4 sm:p-6">
       <Link href="/dashboard/scans" className="mb-5 inline-flex items-center gap-2 text-xs text-gray-400 hover:text-amber"><ArrowLeft size={14}/>Scan history</Link>
       {loading ? <div className="grid min-h-64 place-items-center text-sm text-gray-500"><LoaderCircle className="mr-2 inline animate-spin" size={16}/>Loading scan…</div> :
         error && !scan ? <div role="alert" className="rounded-lg border border-rose-500/30 bg-panel p-5 text-sm text-rose-400">{error}</div> :

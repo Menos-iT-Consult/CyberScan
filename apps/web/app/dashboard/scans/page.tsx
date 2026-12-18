@@ -106,8 +106,8 @@ export default function ScansPage() {
   }
 
   return (
-    <div className="p-6">
-      <header className="mb-6 flex items-center justify-between gap-4">
+    <div className="min-w-0 p-4 sm:p-6">
+      <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div><h1 className="text-lg font-semibold">Passive scans</h1><p className="text-xs text-gray-500">Authorized DNS, email, RDAP/ASN, TLS/header, and archive checks, with persisted logs and reports.</p></div>
         <span className="rounded-full border border-line px-3 py-1.5 text-xs text-gray-400">Active scanners disabled</span>
       </header>
@@ -142,24 +142,41 @@ export default function ScansPage() {
 
       {error && <p role="alert" className="mb-5 rounded-md border border-rose-500/30 bg-panel p-4 text-sm text-rose-400">{error}</p>}
 
-      <section className="overflow-hidden rounded-lg border border-line bg-panel">
-        <div className="flex h-12 items-center justify-between border-b border-line px-5">
+      <section className="min-w-0 overflow-hidden rounded-lg border border-line bg-panel">
+        <div className="flex h-12 items-center justify-between border-b border-line px-4 sm:px-5">
           <h2 className="text-sm font-medium">Scan history</h2>
           <button onClick={() => void refresh()} className="text-xs text-gray-400 hover:text-amber">Refresh</button>
         </div>
         {loading ? <div className="p-6 text-sm text-gray-500">Loading scan history…</div> :
           scans.length === 0 ? <div className="grid min-h-56 place-items-center text-center"><div><Activity className="mx-auto text-gray-600" size={28}/><p className="mt-3 text-sm text-gray-400">No scans yet</p><p className="mt-1 text-xs text-gray-600">Create a project, set its scope, then queue a passive check.</p></div></div> :
-            <div className="overflow-x-auto"><table className="w-full min-w-[640px] text-left text-sm">
+            <>
+            <div className="hidden overflow-x-auto lg:block"><table className="w-full min-w-[640px] text-left text-sm">
               <thead className="text-xs text-gray-500"><tr><th className="px-5 py-3 font-medium">Target</th><th className="px-5 py-3 font-medium">Project</th><th className="px-5 py-3 font-medium">Check</th><th className="px-5 py-3 font-medium">Status</th><th className="px-5 py-3 font-medium">Created</th><th className="px-5 py-3"/></tr></thead>
               <tbody className="divide-y divide-line/70">{scans.map((scan) => <tr key={scan.id}>
-                <td className="px-5 py-4 font-mono text-xs text-gray-200">{scan.target}</td>
+                <td className="break-all px-5 py-4 font-mono text-xs text-gray-200">{scan.target}</td>
                 <td className="px-5 py-4 text-xs text-gray-400">{scan.project.name}</td>
                 <td className="px-5 py-4 text-xs text-gray-400">{getScanLabel(scan.type)}</td>
                 <td className={`px-5 py-4 text-xs font-medium ${statusClass[scan.status] ?? "text-gray-400"}`}>{scan.status}</td>
                 <td className="px-5 py-4 text-xs text-gray-500">{new Date(scan.createdAt).toLocaleString()}</td>
                 <td className="px-5 py-4 text-right"><Link href={`/dashboard/scans/${scan.id}`} aria-label={`View ${scan.target} scan`} className="inline-flex items-center gap-1 text-xs text-amber hover:underline"><ExternalLink size={13}/>Details</Link></td>
               </tr>)}</tbody>
-            </table></div>}
+            </table></div>
+            <div className="divide-y divide-line/70 lg:hidden">
+              {scans.map((scan) => <article key={scan.id} className="space-y-3 p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <p className="min-w-0 break-all font-mono text-xs text-gray-200">{scan.target}</p>
+                  <span className={`shrink-0 text-xs font-medium ${statusClass[scan.status] ?? "text-gray-400"}`}>{scan.status}</span>
+                </div>
+                <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
+                  <div className="min-w-0"><dt className="text-gray-600">Project</dt><dd className="break-words text-gray-400">{scan.project.name}</dd></div>
+                  <div><dt className="text-gray-600">Check</dt><dd className="text-gray-400">{getScanLabel(scan.type)}</dd></div>
+                  <div className="col-span-2"><dt className="text-gray-600">Created</dt><dd className="text-gray-500">{new Date(scan.createdAt).toLocaleString()}</dd></div>
+                </dl>
+                <Link href={`/dashboard/scans/${scan.id}`} aria-label={`View ${scan.target} scan`} className="inline-flex items-center gap-1 text-xs text-amber hover:underline"><ExternalLink size={13}/>Details</Link>
+              </article>)}
+            </div>
+            </>
+          }
       </section>
       <p className="mt-4 flex items-center gap-2 text-xs text-gray-600"><CircleDollarSign size={14}/>Scan credits are reserved before queueing and refunded after terminal worker failures. Billing and top-ups are disabled.</p>
     </div>
