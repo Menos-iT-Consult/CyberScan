@@ -1,7 +1,7 @@
 "use client";
 
 import { type FormEvent, useCallback, useEffect, useState } from "react";
-import { Globe2, LockKeyhole, Plus, ShieldCheck } from "lucide-react";
+import { Check, Copy, Globe2, LockKeyhole, Plus, ShieldCheck } from "lucide-react";
 
 type Scope = { id: string; type: string; value: string; enabled: boolean };
 type Project = {
@@ -24,6 +24,7 @@ export default function ProjectsManager() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [challenges, setChallenges] = useState<Record<string, VerificationChallenge>>({});
+  const [copyMessages, setCopyMessages] = useState<Record<string, string>>({});
   const [verificationMessages, setVerificationMessages] = useState<Record<string, string>>({});
   const [verificationBusy, setVerificationBusy] = useState<string | null>(null);
 
@@ -123,6 +124,20 @@ export default function ProjectsManager() {
     }
   }
 
+  async function copyTxtValue(projectId: string, field: "recordName" | "recordValue", value: string) {
+    const key = `${projectId}:${field}`;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard access is unavailable in this browser.");
+      await navigator.clipboard.writeText(value);
+      setCopyMessages((current) => ({ ...current, [key]: "Copied" }));
+    } catch (reason) {
+      setCopyMessages((current) => ({
+        ...current,
+        [key]: reason instanceof Error ? reason.message : "Could not copy this TXT value.",
+      }));
+    }
+  }
+
   async function toggleActiveScan(project: Project) {
     setVerificationBusy(project.id);
     setVerificationMessages((current) => ({ ...current, [project.id]: "" }));
@@ -196,8 +211,28 @@ export default function ProjectsManager() {
                 {challenges[project.id] && <div className="mt-4 rounded-md border border-line bg-ink p-3">
                   <p className="text-xs leading-5 text-gray-400">Add this TXT record to DNS, wait for it to propagate, then verify:</p>
                   <dl className="mt-3 space-y-3 text-xs">
-                    <div><dt className="text-gray-600">Record name</dt><dd className="mt-1 break-all font-mono text-gray-300">{challenges[project.id].recordName}</dd></div>
-                    <div><dt className="text-gray-600">TXT value</dt><dd className="mt-1 break-all font-mono text-gray-300">{challenges[project.id].recordValue}</dd></div>
+                    <div>
+                      <dt className="text-gray-400">Record name</dt>
+                      <dd className="mt-1 flex min-w-0 items-start gap-2">
+                        <span className="min-w-0 flex-1 break-all font-mono text-gray-100">{challenges[project.id].recordName}</span>
+                        <button type="button" onClick={() => void copyTxtValue(project.id, "recordName", challenges[project.id].recordName)} aria-label="Copy TXT record name" title="Copy TXT record name" className="inline-flex shrink-0 items-center gap-1 rounded border border-line px-2 py-1 text-gray-300 hover:bg-muted hover:text-white">
+                          {copyMessages[`${project.id}:recordName`] === "Copied" ? <Check size={13} aria-hidden="true"/> : <Copy size={13} aria-hidden="true"/>}
+                          <span>Copy</span>
+                        </button>
+                      </dd>
+                      {copyMessages[`${project.id}:recordName`] && <p role="status" className="mt-1 text-xs text-gray-300">{copyMessages[`${project.id}:recordName`]}</p>}
+                    </div>
+                    <div>
+                      <dt className="text-gray-400">TXT value</dt>
+                      <dd className="mt-1 flex min-w-0 items-start gap-2">
+                        <span className="min-w-0 flex-1 break-all font-mono text-gray-100">{challenges[project.id].recordValue}</span>
+                        <button type="button" onClick={() => void copyTxtValue(project.id, "recordValue", challenges[project.id].recordValue)} aria-label="Copy TXT value" title="Copy TXT value" className="inline-flex shrink-0 items-center gap-1 rounded border border-line px-2 py-1 text-gray-300 hover:bg-muted hover:text-white">
+                          {copyMessages[`${project.id}:recordValue`] === "Copied" ? <Check size={13} aria-hidden="true"/> : <Copy size={13} aria-hidden="true"/>}
+                          <span>Copy</span>
+                        </button>
+                      </dd>
+                      {copyMessages[`${project.id}:recordValue`] && <p role="status" className="mt-1 text-xs text-gray-300">{copyMessages[`${project.id}:recordValue`]}</p>}
+                    </div>
                   </dl>
                   <button type="button" disabled={verificationBusy === project.id} onClick={() => void verifyProjectDomain(project.id)} className="mt-4 rounded-md bg-amber px-3 py-2 text-xs font-medium text-amber-contrast hover:bg-amber-hover disabled:opacity-50">{verificationBusy === project.id ? "Checking DNS…" : "Verify DNS record"}</button>
                 </div>}
