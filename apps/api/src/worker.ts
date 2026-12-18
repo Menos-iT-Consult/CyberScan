@@ -6,6 +6,8 @@ import { createRedisConnection } from "./redis.js";
 import { buildReport } from "./report.js";
 import { normalizeTarget, validateScope } from "./scope.js";
 import { runPassiveRecon } from "./recon.js";
+import { scanOptionsSchema } from "@cyberscan/shared";
+import { getScanCost } from "./scan-cost.js";
 
 const QUEUE_NAME = "cyberscan-recon";
 const redisUrl = process.env.REDIS_URL;
@@ -20,9 +22,9 @@ const publisher = createRedisConnection(redisUrl);
 const queue = new Queue(QUEUE_NAME, { connection });
 
 function costForType(type: string): number {
-  if (type === "DNS") return 1;
-  if (type === "TLS_HEADERS") return 2;
-  throw new Error(`Unsupported scan type: ${type}`);
+  const cost = getScanCost(type);
+  if (cost === null) throw new Error(`Unsupported scan type: ${type}`);
+  return cost;
 }
 
 async function writeLog(
@@ -76,7 +78,9 @@ async function processScan(scanId: string) {
   await writeLog(scanId, "info", "scope", "Authorization scope and public-address checks passed", { target });
   await writeLog(scanId, "info", "recon", `Starting passive ${scan.type} checks`, { target });
 
-  const results = await runPassiveRecon(target, scan.type);
+  const parsedOptions = scanOptionsSchema.safeParse(scan.options ?? {});
+  if (!parsedOptions.success) throw new Error("Stored tool options are invalid.");
+  const results = await runPassiveRecon(target, scan.type, parsedOptions.data);
   const report = buildReport(scanId, target, results);
   const credits = costForType(scan.type);
   const generatedAt = new Date(report.generatedAt);
@@ -114,8 +118,10 @@ async function processScan(scanId: string) {
         data: report.findings.map((finding) => ({
           id: finding.id,
           scanId,
+          tool: finding.tool,
           title: finding.title,
           severity: finding.severity,
+          ...(finding.location ? { location: finding.location } : {}),
           description: finding.description,
           remediation: finding.remediation,
           ...(finding.evidence ? { evidence: finding.evidence as Prisma.InputJsonValue } : {}),

@@ -25,6 +25,9 @@ enum ScanStatus {
 enum ScanType {
   DNS
   TLS_HEADERS
+  EMAIL_SECURITY
+  RDAP_ASN
+  ARCHIVE_URLS
   SUBDOMAIN_FINGERPRINT
   DEEP
 }
@@ -127,6 +130,7 @@ model Scan {
   status        ScanStatus   @default(QUEUED)
   authorizedAt  DateTime
   holdId        String?
+  options       Json?
   startedAt     DateTime?
   completedAt   DateTime?
   error         String?
@@ -181,8 +185,10 @@ model Finding {
   id          String   @id @default(uuid())
   scanId      String
   scan        Scan     @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  tool        String   @default("TLS_HEADERS")
   title       String
   severity    String
+  location    String?
   description String
   remediation String
   evidence    Json?

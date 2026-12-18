@@ -9,7 +9,7 @@ await fastify.register(swagger, {
     info: {
       title: "CyberScan API",
       version: "1.0.0",
-      description: "Authenticated, authorized passive reconnaissance API. Only DNS and TLS/HTTP-header checks are enabled.",
+      description: "Authenticated, authorized passive reconnaissance API. Enabled read-only checks: DNS (1 credit), email security (1), RDAP/ASN (1), TLS/HTTP headers (2), and archived URLs (2).",
     },
     servers: [{ url: "/api", description: "Same-origin application API" }],
     components: {
@@ -30,7 +30,7 @@ const openApi = {
   info: {
     title: "CyberScan API",
     version: "1.0.0",
-    description: "Authenticated, authorized passive reconnaissance API. Only DNS and TLS/HTTP-header checks are enabled.",
+    description: "Authenticated, authorized passive reconnaissance API. Enabled read-only checks: DNS (1 credit), email security (1), RDAP/ASN (1), TLS/HTTP headers (2), and archived URLs (2).",
   },
   servers: [{ url: "/api", description: "Same-origin application API" }],
   components: {
@@ -49,7 +49,13 @@ const openApi = {
         properties: {
           projectId: { type: "string", format: "uuid" },
           target: { type: "string", example: "example.com" },
-          type: { type: "string", enum: ["DNS", "TLS_HEADERS"] },
+          type: { type: "string", enum: ["DNS", "TLS_HEADERS", "EMAIL_SECURITY", "RDAP_ASN", "ARCHIVE_URLS"] },
+          options: {
+            type: "object",
+            additionalProperties: false,
+            properties: { dkimSelector: { type: "string", minLength: 1, maxLength: 63, pattern: "^[A-Za-z0-9_-]+$" } },
+            description: "Email-security only. Checks exactly the supplied DKIM selector; selector guessing is not performed.",
+          },
           authorization: {
             type: "object",
             required: ["authorized", "acceptedTermsAt"],
@@ -98,7 +104,7 @@ const openApi = {
       },
       post: {
         summary: "Queue an in-scope passive scan",
-        description: "DNS costs 1 credit; TLS_HEADERS costs 2. Scope and public-address checks run before a credit hold. Launches are limited to 5 per user per minute and 1 per target every 30 seconds.",
+        description: "Costs: DNS 1, EMAIL_SECURITY 1, RDAP_ASN 1, TLS_HEADERS 2, ARCHIVE_URLS 2 credits. Scope and public-address checks run before a credit hold. Launches are limited to 5 per user per minute and 1 per target every 30 seconds. Email and archive tools require a domain; RDAP/ASN accepts a domain or public IP.",
         security: [{ sessionCookie: [] }],
         parameters: [{
           name: "Idempotency-Key",
@@ -112,7 +118,8 @@ const openApi = {
           content: { "application/json": { schema: { $ref: "#/components/schemas/ScanRequest" }, example: {
             projectId: "00000000-0000-4000-8000-000000000001",
             target: "example.com",
-            type: "DNS",
+            type: "EMAIL_SECURITY",
+            options: { dkimSelector: "selector1" },
             authorization: { authorized: true, acceptedTermsAt: "2026-01-01T12:00:00.000Z" },
           } } },
         },
@@ -120,6 +127,7 @@ const openApi = {
           "202": { description: "Durably queued scan", content: { "application/json": { schema: { $ref: "#/components/schemas/ScanAccepted" } } } },
           "402": { description: "Insufficient credits", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
           "403": { description: "Target is outside scope or resolves to a blocked address" },
+          "422": { description: "Invalid or disabled scan type, unsupported target, or invalid options" },
           "429": { description: "Scan launch rate limit exceeded" },
         },
       },

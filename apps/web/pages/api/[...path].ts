@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import { getAuth, prisma } from "@cyberscan/api/auth";
 import { consumeScanLaunchLimit, getScanQueue, subscribeToScanLogs } from "@cyberscan/api/queue";
+import { getScanCost } from "@cyberscan/api/scan-cost";
 import { assertPublicResolution, normalizeTarget, validateScope } from "@cyberscan/api/scope";
 import { createProjectSchema, createScanSchema } from "@cyberscan/shared";
 import { toNodeHandler, fromNodeHeaders } from "better-auth/node";
@@ -53,12 +55,6 @@ function hasSameOrigin(req: NextApiRequest): boolean {
   } catch {
     return false;
   }
-}
-
-function getScanCost(type: string): number | null {
-  if (type === "DNS") return 1;
-  if (type === "TLS_HEADERS") return 2;
-  return null;
 }
 
 function isFinalScanStatus(status: string): boolean {
@@ -264,12 +260,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
     const credits = getScanCost(parsed.data.type);
     if (credits === null) {
-      sendError(res, 422, "UNSUPPORTED_SCAN_TYPE", "Only passive DNS and TLS/HTTP-header scans are enabled.");
+      sendError(res, 422, "UNSUPPORTED_SCAN_TYPE", "This passive scan type is not enabled.");
       return;
     }
     const target = normalizeTarget(parsed.data.target);
     if (!target) {
       sendError(res, 422, "INVALID_TARGET", "Enter a valid domain or IP address.");
+      return;
+    }
+    if ((parsed.data.type === "EMAIL_SECURITY" || parsed.data.type === "ARCHIVE_URLS") && isIP(target) !== 0) {
+      sendError(res, 422, "DOMAIN_REQUIRED", "This tool requires a domain name, not an IP address.");
       return;
     }
     const rawIdempotencyKey = req.headers["idempotency-key"];
@@ -299,10 +299,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const priorScan = priorHold.referenceId
         ? await prisma.scan.findFirst({
           where: { id: priorHold.referenceId, project: { userId: session.user.id } },
-          select: { id: true, projectId: true, target: true, type: true, status: true },
+          select: { id: true, projectId: true, target: true, type: true, status: true, options: true },
         })
         : null;
-      if (!priorScan || priorScan.projectId !== project.id || priorScan.target !== target || priorScan.type !== parsed.data.type) {
+      if (!priorScan || priorScan.projectId !== project.id || priorScan.target !== target || priorScan.type !== parsed.data.type
+        || JSON.stringify(priorScan.options ?? {}) !== JSON.stringify(parsed.data.options ?? {})) {
         sendError(res, 409, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different scan request.");
         return;
       }
@@ -345,9 +346,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           if (existingHold.referenceId) {
             const existingScan = await transaction.scan.findFirst({
               where: { id: existingHold.referenceId, project: { userId: session.user.id } },
-              select: { projectId: true, target: true, type: true },
+              select: { projectId: true, target: true, type: true, options: true },
             });
-            if (existingScan?.projectId === project.id && existingScan.target === target && existingScan.type === parsed.data.type) {
+            if (existingScan?.projectId === project.id && existingScan.target === target && existingScan.type === parsed.data.type
+              && JSON.stringify(existingScan.options ?? {}) === JSON.stringify(parsed.data.options ?? {})) {
               return { kind: "existing" as const, scanId: existingHold.referenceId };
             }
           }
@@ -377,6 +379,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
             type: parsed.data.type,
             authorizedAt: new Date(parsed.data.authorization.acceptedTermsAt),
             holdId: holdIdempotencyKey,
+            ...(parsed.data.options ? { options: parsed.data.options } : {}),
             logs: {
               create: {
                 level: "info",
@@ -601,8 +604,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
             finding.description,
             "",
             `**Remediation:** ${finding.remediation}`,
+            ...(finding.location ? [`**Location:** ${finding.location}`] : []),
+            ...(finding.evidence ? [`**Evidence:** \`${JSON.stringify(finding.evidence)}\``] : []),
             "",
           ]),
+          "## Tool results",
+          "",
+          "```json",
+          JSON.stringify(report.assetBreakdown, null, 2),
+          "```",
+          "",
           "## Suggestions",
           ...(Array.isArray(report.suggestions)
             ? report.suggestions.filter((suggestion): suggestion is string => typeof suggestion === "string").map((suggestion) => `- ${suggestion}`)

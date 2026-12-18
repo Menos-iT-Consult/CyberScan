@@ -10,7 +10,7 @@ type Scan = {
   projectId: string;
   project: { name: string };
   target: string;
-  type: "DNS" | "TLS_HEADERS";
+  type: "DNS" | "TLS_HEADERS" | "EMAIL_SECURITY" | "RDAP_ASN" | "ARCHIVE_URLS";
   status: string;
   createdAt: string;
   report: { executiveSummary: string } | null;
@@ -23,6 +23,16 @@ const statusClass: Record<string, string> = {
   FAILED: "text-rose-400",
   CANCELLED: "text-gray-500",
 };
+
+function getScanLabel(type: Scan["type"]) {
+  switch (type) {
+    case "DNS": return "DNS · 1 credit";
+    case "TLS_HEADERS": return "TLS & headers · 2 credits";
+    case "EMAIL_SECURITY": return "Email security · 1 credit";
+    case "RDAP_ASN": return "RDAP / ASN · 1 credit";
+    case "ARCHIVE_URLS": return "Archive URLs · 2 credits";
+  }
+}
 
 export default function ScansPage() {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -98,7 +108,7 @@ export default function ScansPage() {
   return (
     <div className="p-6">
       <header className="mb-6 flex items-center justify-between gap-4">
-        <div><h1 className="text-lg font-semibold">Passive scans</h1><p className="text-xs text-gray-500">Authorized DNS and TLS/header checks, with persisted logs and reports.</p></div>
+        <div><h1 className="text-lg font-semibold">Passive scans</h1><p className="text-xs text-gray-500">Authorized DNS, email, RDAP/ASN, TLS/header, and archive checks, with persisted logs and reports.</p></div>
         <span className="rounded-full border border-line px-3 py-1.5 text-xs text-gray-400">Active scanners disabled</span>
       </header>
 
@@ -144,7 +154,7 @@ export default function ScansPage() {
               <tbody className="divide-y divide-line/70">{scans.map((scan) => <tr key={scan.id}>
                 <td className="px-5 py-4 font-mono text-xs text-gray-200">{scan.target}</td>
                 <td className="px-5 py-4 text-xs text-gray-400">{scan.project.name}</td>
-                <td className="px-5 py-4 text-xs text-gray-400">{scan.type === "DNS" ? "DNS · 1 credit" : "TLS & headers · 2 credits"}</td>
+                <td className="px-5 py-4 text-xs text-gray-400">{getScanLabel(scan.type)}</td>
                 <td className={`px-5 py-4 text-xs font-medium ${statusClass[scan.status] ?? "text-gray-400"}`}>{scan.status}</td>
                 <td className="px-5 py-4 text-xs text-gray-500">{new Date(scan.createdAt).toLocaleString()}</td>
                 <td className="px-5 py-4 text-right"><Link href={`/dashboard/scans/${scan.id}`} aria-label={`View ${scan.target} scan`} className="inline-flex items-center gap-1 text-xs text-amber hover:underline"><ExternalLink size={13}/>Details</Link></td>

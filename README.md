@@ -1,6 +1,6 @@
 # CyberScan
 
-Authenticated platform for authorized, passive reconnaissance. The enabled scan types are DNS records (1 credit) and TLS/HTTP security headers (2 credits). Billing, API keys, webhooks, CT enumeration, and active scanners are not enabled.
+Authenticated platform for authorized, passive reconnaissance. Enabled remote checks: DNS (1 credit), email security (1), RDAP/ASN (1), TLS/HTTP headers (2), and archived URLs (2). Browser-based tools run locally without uploading input. Billing, API keys, webhooks, CT enumeration, and active scanners are not enabled.
 
 ## Repository layout
 
@@ -65,6 +65,8 @@ The Daemon is continuously provisioned in region `iad1` and consumes the Vercel 
 - Every scan requires a signed-in user, explicit authorization acknowledgement, an owned project, an allow-scope match, and public DNS resolution.
 - Explicit deny rules take precedence. Exact domain rules authorize only the exact domain; wildcard rules authorize the apex and its subdomains.
 - Private, loopback, link-local, metadata, reserved, and IPv4-mapped private destinations are blocked. TLS and HTTPS requests pin to the validated public address, use `HEAD`, and do not follow redirects.
+- Email checks query SPF/DMARC and only a user-supplied DKIM selector. RDAP uses IANA bootstrap registries and RIPE Stat for ASN context; archived URLs come from the Internet Archive and are filtered to the scoped domain. Remote responses have byte/time bounds; no target content is crawled.
+- The Tools page includes local SHA-256/384/512 hashing, HTTP header analysis, password-strength estimation, URL inspection, and PEM certificate parsing. Local inputs stay in the browser; certificate parsing does not validate trust chains.
 - Scan launch limits are separate from credits: five launches per user per minute and one launch per target every 30 seconds.
 - Each new account receives an idempotent 100-credit starter grant. A scan reserves credits transactionally before it is queued. Successful scans record settlement; terminal worker failures append an idempotent refund.
 - Scan logs, results, findings, and reports are persisted in PostgreSQL. The owner-authenticated SSE endpoint replays persisted logs and supports `Last-Event-ID`; reports are available as JSON and Markdown.

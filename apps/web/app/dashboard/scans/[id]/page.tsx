@@ -15,10 +15,13 @@ type LogEntry = {
   metadata?: unknown;
 };
 type Finding = {
+  tool: string;
+  location?: string | null;
   title: string;
   severity: string;
   description: string;
   remediation: string;
+  evidence?: Record<string, unknown> | null;
 };
 type Scan = {
   id: string;
@@ -33,12 +36,24 @@ type Scan = {
 };
 type Report = {
   executiveSummary: string;
+  assetBreakdown: Record<string, unknown>;
   findings: Finding[];
   suggestions: unknown;
   generatedAt: string;
 };
 
 const terminalStatuses = new Set(["SUCCEEDED", "FAILED", "CANCELLED"]);
+
+function getScanLabel(type: string) {
+  switch (type) {
+    case "DNS": return "DNS · 1 credit";
+    case "TLS_HEADERS": return "TLS & headers · 2 credits";
+    case "EMAIL_SECURITY": return "Email security · 1 credit";
+    case "RDAP_ASN": return "RDAP / ASN · 1 credit";
+    case "ARCHIVE_URLS": return "Archive URLs · 2 credits";
+    default: return type;
+  }
+}
 
 function logColor(level: string) {
   if (level === "error") return "text-rose-400";
@@ -141,7 +156,7 @@ export default function ScanDetailPage() {
         error && !scan ? <div role="alert" className="rounded-lg border border-rose-500/30 bg-panel p-5 text-sm text-rose-400">{error}</div> :
           scan && <>
             <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
-              <div><h1 className="font-mono text-lg font-semibold">{scan.target}</h1><p className="mt-1 text-xs text-gray-500">{scan.project.name} · {scan.type === "DNS" ? "DNS · 1 credit" : "TLS & headers · 2 credits"} · {new Date(scan.createdAt).toLocaleString()}</p></div>
+              <div><h1 className="font-mono text-lg font-semibold">{scan.target}</h1><p className="mt-1 text-xs text-gray-500">{scan.project.name} · {getScanLabel(scan.type)} · {new Date(scan.createdAt).toLocaleString()}</p></div>
               <span className={`rounded-full border border-line px-3 py-1.5 text-xs ${scan.status === "SUCCEEDED" ? "text-emerald" : scan.status === "FAILED" ? "text-rose-400" : "text-amber"}`}>{scan.status}</span>
             </header>
             {error && <p role="status" className="mb-4 rounded-md border border-line bg-panel p-3 text-xs text-amber">{error}</p>}
@@ -161,7 +176,8 @@ export default function ScanDetailPage() {
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3"><div><h2 className="text-sm font-medium">Scan report</h2><p className="mt-1 text-xs text-gray-500">Generated {new Date(report.generatedAt).toLocaleString()}</p></div><div className="flex gap-2"><a href={`/api/v1/scans/${scanId}/report?format=json`} className="inline-flex items-center gap-2 rounded-md border border-line px-3 py-2 text-xs text-gray-300 hover:bg-muted"><ArrowDownToLine size={14}/>Export JSON</a><a href={`/api/v1/scans/${scanId}/report?format=markdown`} className="inline-flex items-center gap-2 rounded-md border border-line px-3 py-2 text-xs text-gray-300 hover:bg-muted"><ArrowDownToLine size={14}/>Export Markdown</a></div></div>
               <div className="space-y-6 p-5">
                 <div><h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500">Executive summary</h3><p className="mt-2 text-sm leading-6 text-gray-300">{report.executiveSummary}</p></div>
-                <div><h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500">Findings</h3>{report.findings.length === 0 ? <p className="mt-2 text-sm text-emerald">No findings were generated.</p> : <div className="mt-3 space-y-3">{report.findings.map((finding) => <article key={`${finding.title}-${finding.severity}`} className="rounded-md border border-line p-4"><div className="flex items-center justify-between gap-3"><h4 className="text-sm font-medium">{finding.title}</h4><span className="text-xs uppercase text-amber">{finding.severity}</span></div><p className="mt-2 text-sm text-gray-400">{finding.description}</p><p className="mt-2 text-xs leading-5 text-gray-500"><strong className="text-gray-400">Remediation:</strong> {finding.remediation}</p></article>)}</div>}</div>
+                <div><h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500">Findings</h3>{report.findings.length === 0 ? <p className="mt-2 text-sm text-emerald">No findings were generated.</p> : <div className="mt-3 space-y-3">{report.findings.map((finding) => <article key={`${finding.title}-${finding.severity}`} className="rounded-md border border-line p-4"><div className="flex items-center justify-between gap-3"><h4 className="text-sm font-medium">{finding.title}</h4><span className="text-xs uppercase text-amber">{finding.severity}</span></div><p className="mt-1 text-xs text-gray-500">{finding.tool}{finding.location ? ` · ${finding.location}` : ""}</p><p className="mt-2 text-sm text-gray-400">{finding.description}</p><p className="mt-2 text-xs leading-5 text-gray-500"><strong className="text-gray-400">Remediation:</strong> {finding.remediation}</p>{finding.evidence && <pre className="mt-2 overflow-auto text-xs text-gray-500">{JSON.stringify(finding.evidence, null, 2)}</pre>}</article>)}</div>}</div>
+                <details className="rounded-md border border-line p-4"><summary className="cursor-pointer text-xs font-semibold uppercase tracking-wide text-gray-500">Tool results</summary><pre className="mt-3 max-h-[32rem] overflow-auto whitespace-pre-wrap break-words text-xs leading-5 text-gray-400">{JSON.stringify(report.assetBreakdown, null, 2)}</pre></details>
                 <div><h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500">Suggestions</h3><ul className="mt-2 list-inside list-disc space-y-1 text-sm text-gray-400">{suggestions.map((suggestion) => <li key={suggestion}>{suggestion}</li>)}</ul></div>
               </div>
             </section>}

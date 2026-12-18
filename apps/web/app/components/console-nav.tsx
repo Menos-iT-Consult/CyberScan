@@ -7,7 +7,7 @@ import { Activity, Code2, CreditCard, FolderKanban, KeyRound, LayoutDashboard, W
 const items = [
   ["/dashboard", "Overview", LayoutDashboard],
   ["/projects", "Projects", FolderKanban],
-  ["/tools", "Researcher tools", Wrench],
+  ["/tools", "Tools", Wrench],
   ["/dashboard/scans", "Scans", Activity],
   ["/billing", "Billing", CreditCard],
   ["/settings", "API & Webhooks", KeyRound],

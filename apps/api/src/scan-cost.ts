@@ -1,0 +1,13 @@
+export function getScanCost(type: string): number | null {
+  switch (type) {
+    case "DNS":
+    case "EMAIL_SECURITY":
+    case "RDAP_ASN":
+      return 1;
+    case "TLS_HEADERS":
+    case "ARCHIVE_URLS":
+      return 2;
+    default:
+      return null;
+  }
+}

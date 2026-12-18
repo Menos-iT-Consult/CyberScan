@@ -7,6 +7,17 @@ const API = "/api";
 type ProjectSummary = { id: string; name: string; verifiedAt: string | null };
 type ScanSummary = { id: string; target: string; type: string; status: string; createdAt: string };
 
+function getScanLabel(type: string) {
+  switch (type) {
+    case "DNS": return "DNS";
+    case "TLS_HEADERS": return "TLS & headers";
+    case "EMAIL_SECURITY": return "Email security";
+    case "RDAP_ASN": return "RDAP / ASN";
+    case "ARCHIVE_URLS": return "Archive URLs";
+    default: return type;
+  }
+}
+
 export default function DashboardPage() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [scans, setScans] = useState<ScanSummary[]>([]);
@@ -63,7 +74,7 @@ export default function DashboardPage() {
         <article className="mt-6 overflow-hidden rounded-lg border border-line bg-panel">
           <div className="flex h-12 items-center justify-between border-b border-line px-5"><h2 className="text-sm font-medium">Recent scans</h2><a href="/dashboard/scans" className="text-xs text-amber hover:underline">View all</a></div>
           {recentScans.length === 0 ? <div className="grid min-h-32 place-items-center text-sm text-gray-500">No scans have been run.</div> :
-            <ul className="divide-y divide-line/70">{recentScans.map((scan)=><li key={scan.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4"><div><a href={`/dashboard/scans/${scan.id}`} className="font-mono text-xs hover:text-amber">{scan.target}</a><p className="mt-1 text-xs text-gray-600">{scan.type === "DNS" ? "DNS" : "TLS & headers"} · {new Date(scan.createdAt).toLocaleString()}</p></div><span className={`text-xs ${scan.status === "SUCCEEDED" ? "text-emerald" : scan.status === "FAILED" ? "text-rose-400" : "text-amber"}`}>{scan.status}</span></li>)}</ul>}
+            <ul className="divide-y divide-line/70">{recentScans.map((scan)=><li key={scan.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4"><div><a href={`/dashboard/scans/${scan.id}`} className="font-mono text-xs hover:text-amber">{scan.target}</a><p className="mt-1 text-xs text-gray-600">{getScanLabel(scan.type)} · {new Date(scan.createdAt).toLocaleString()}</p></div><span className={`text-xs ${scan.status === "SUCCEEDED" ? "text-emerald" : scan.status === "FAILED" ? "text-rose-400" : "text-amber"}`}>{scan.status}</span></li>)}</ul>}
         </article>
       </div>
     </div>

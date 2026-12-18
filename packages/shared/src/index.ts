@@ -18,15 +18,32 @@ export const createProjectSchema = z.object({
   scopes: z.array(scopeRuleSchema).min(1),
 });
 
-export const scanTypeSchema = z.enum(["DNS", "TLS_HEADERS", "SUBDOMAIN_FINGERPRINT", "DEEP"]);
+export const scanTypeSchema = z.enum([
+  "DNS",
+  "TLS_HEADERS",
+  "EMAIL_SECURITY",
+  "RDAP_ASN",
+  "ARCHIVE_URLS",
+  "SUBDOMAIN_FINGERPRINT",
+  "DEEP",
+]);
 export const scanStatusSchema = z.enum(["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"]);
 export const scanLogLevelSchema = z.enum(["debug", "info", "warn", "error"]);
+
+export const scanOptionsSchema = z.object({
+  dkimSelector: z.string().trim().min(1).max(63).regex(/^[A-Za-z0-9_-]+$/).optional(),
+}).strict();
 
 export const createScanSchema = z.object({
   projectId: z.string().uuid(),
   target: z.string().trim().min(1).max(253),
   type: scanTypeSchema,
+  options: scanOptionsSchema.optional(),
   authorization: authorizationSchema,
+}).superRefine((scan, context) => {
+  if (scan.options && scan.type !== "EMAIL_SECURITY") {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["options"], message: "Options are only supported by email security checks." });
+  }
 });
 
 export const scanLogSchema = z.object({
@@ -39,8 +56,10 @@ export const scanLogSchema = z.object({
 
 export const findingSchema = z.object({
   id: z.string().uuid(),
+  tool: scanTypeSchema,
   title: z.string(),
   severity: z.enum(["info", "low", "medium", "high", "critical"]),
+  location: z.string().optional(),
   description: z.string(),
   remediation: z.string(),
   evidence: z.record(z.unknown()).optional(),
