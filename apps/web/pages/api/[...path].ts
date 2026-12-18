@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import { getAuth, prisma } from "@cyberscan/api/auth";
+import { createDomainVerificationChallenge, verifyDomainTxtRecord } from "@cyberscan/api/domain-verification";
 import { consumeScanLaunchLimit, getScanQueue, subscribeToScanLogs } from "@cyberscan/api/queue";
 import { getScanCost } from "@cyberscan/api/scan-cost";
 import { assertPublicResolution, normalizeTarget, validateScope } from "@cyberscan/api/scope";
@@ -81,7 +82,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (req.method === "GET") {
       const projects = await prisma.project.findMany({
         where: { userId: session.user.id },
-        include: { scopes: true },
+        select: { id: true, name: true, verifiedAt: true, scopes: true, createdAt: true },
         orderBy: { createdAt: "desc" },
       });
       res.status(200).json({ data: projects });
@@ -110,6 +111,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           data: {
             userId: session.user.id,
             name: parsed.data.name,
+            verificationToken: randomBytes(32).toString("hex"),
             scopes: {
               create: parsed.data.scopes.map(({ type, value, enabled }) => ({ type, value, enabled })),
             },
@@ -121,12 +123,166 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         });
         return createdProject;
       });
-      res.status(201).json(project);
+      res.status(201).json({
+        id: project.id,
+        name: project.name,
+        verifiedAt: project.verifiedAt,
+        scopes: project.scopes,
+      });
       return;
     }
 
     res.setHeader("Allow", "GET, POST");
     sendError(res, 405, "METHOD_NOT_ALLOWED", "Use GET or POST for this endpoint.");
+    return;
+  }
+
+  const verificationTokenMatch = pathname.match(/^\/v1\/projects\/([^/]+)\/verification-token$/);
+  if (verificationTokenMatch) {
+    const session = await getAuth().api.getSession({ headers: fromNodeHeaders(req.headers) });
+    if (!session) {
+      sendError(res, 401, "UNAUTHORIZED", "Sign in to manage domain verification.");
+      return;
+    }
+    if (req.method !== "POST") {
+      res.setHeader("Allow", "POST");
+      sendError(res, 405, "METHOD_NOT_ALLOWED", "Use POST to create a DNS verification challenge.");
+      return;
+    }
+    if (!hasSameOrigin(req)) {
+      sendError(res, 403, "ORIGIN_REJECTED", "Domain verification requests must originate from this site.");
+      return;
+    }
+    const projectId = verificationTokenMatch[1];
+    const initialProject = await prisma.project.findFirst({
+      where: { id: projectId, userId: session.user.id },
+      include: { scopes: true },
+    });
+    if (!initialProject) {
+      sendError(res, 404, "NOT_FOUND", "Project not found.");
+      return;
+    }
+    if (initialProject.verifiedAt) {
+      sendError(res, 409, "ALREADY_VERIFIED", "This project is already DNS verified.");
+      return;
+    }
+    if (!createDomainVerificationChallenge(initialProject.scopes, "validation-only")) {
+      sendError(res, 422, "DOMAIN_SCOPE_REQUIRED", "Add an exact domain allow rule before requesting DNS verification.");
+      return;
+    }
+    const newToken = randomBytes(32).toString("hex");
+    const token = initialProject.verificationToken ?? newToken;
+    if (!initialProject.verificationToken) {
+      await prisma.$transaction(async (transaction) => {
+        const updated = await transaction.project.updateMany({
+          where: { id: projectId, userId: session.user.id, verificationToken: null, verifiedAt: null },
+          data: { verificationToken: token },
+        });
+        if (updated.count > 0) {
+          await transaction.auditLog.create({
+            data: { userId: session.user.id, action: "project.verification_token_created", targetId: projectId },
+          });
+        }
+      });
+    }
+    const project = await prisma.project.findFirst({
+      where: { id: projectId, userId: session.user.id },
+      include: { scopes: true },
+    });
+    if (!project || project.verifiedAt || !project.verificationToken) {
+      sendError(res, 409, "VERIFICATION_STATE_CHANGED", "Project verification state changed. Reload and try again.");
+      return;
+    }
+    const challenge = createDomainVerificationChallenge(project.scopes, project.verificationToken);
+    if (!challenge) {
+      sendError(res, 422, "DOMAIN_SCOPE_REQUIRED", "Add an exact domain allow rule before requesting DNS verification.");
+      return;
+    }
+    res.status(200).json(challenge);
+    return;
+  }
+
+  const verifyDomainMatch = pathname.match(/^\/v1\/projects\/([^/]+)\/verify-domain$/);
+  if (verifyDomainMatch) {
+    const session = await getAuth().api.getSession({ headers: fromNodeHeaders(req.headers) });
+    if (!session) {
+      sendError(res, 401, "UNAUTHORIZED", "Sign in to verify domain ownership.");
+      return;
+    }
+    if (req.method !== "POST") {
+      res.setHeader("Allow", "POST");
+      sendError(res, 405, "METHOD_NOT_ALLOWED", "Use POST to verify domain ownership.");
+      return;
+    }
+    if (!hasSameOrigin(req)) {
+      sendError(res, 403, "ORIGIN_REJECTED", "Domain verification requests must originate from this site.");
+      return;
+    }
+    const projectId = verifyDomainMatch[1];
+    const project = await prisma.project.findFirst({
+      where: { id: projectId, userId: session.user.id },
+      include: { scopes: true },
+    });
+    if (!project) {
+      sendError(res, 404, "NOT_FOUND", "Project not found.");
+      return;
+    }
+    if (project.verifiedAt) {
+      res.status(200).json({ verified: true, verifiedAt: project.verifiedAt.toISOString() });
+      return;
+    }
+    if (!project.verificationToken) {
+      sendError(res, 409, "VERIFICATION_CHALLENGE_REQUIRED", "Create a DNS TXT challenge before verifying ownership.");
+      return;
+    }
+    const challenge = createDomainVerificationChallenge(project.scopes, project.verificationToken);
+    if (!challenge) {
+      sendError(res, 422, "DOMAIN_SCOPE_REQUIRED", "Add an exact domain allow rule before verifying ownership.");
+      return;
+    }
+    let verified: boolean;
+    try {
+      verified = await verifyDomainTxtRecord(challenge);
+    } catch (error) {
+      console.error("Could not check project ownership TXT record", error);
+      sendError(res, 503, "DNS_VERIFICATION_UNAVAILABLE", "Could not check the DNS TXT record. Try again shortly.");
+      return;
+    }
+    if (!verified) {
+      sendError(res, 409, "DNS_VERIFICATION_PENDING", `TXT record not found at ${challenge.recordName}, or its value does not match.`);
+      return;
+    }
+    const verifiedAt = new Date();
+    const updated = await prisma.$transaction(async (transaction) => {
+      const result = await transaction.project.updateMany({
+        where: {
+          id: projectId,
+          userId: session.user.id,
+          verifiedAt: null,
+          verificationToken: project.verificationToken,
+        },
+        data: { verifiedAt },
+      });
+      if (result.count > 0) {
+        await transaction.auditLog.create({
+          data: { userId: session.user.id, action: "project.domain_verified", targetId: projectId },
+        });
+      }
+      return result.count;
+    });
+    if (updated === 0) {
+      const currentProject = await prisma.project.findFirst({
+        where: { id: projectId, userId: session.user.id },
+        select: { verifiedAt: true },
+      });
+      if (!currentProject?.verifiedAt) {
+        sendError(res, 409, "VERIFICATION_STATE_CHANGED", "Project scope changed during verification. Request a new DNS challenge.");
+        return;
+      }
+      res.status(200).json({ verified: true, verifiedAt: currentProject.verifiedAt.toISOString() });
+      return;
+    }
+    res.status(200).json({ verified: true, verifiedAt: verifiedAt.toISOString() });
     return;
   }
 
@@ -169,6 +325,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const updatedProject = await transaction.project.update({
         where: { id: projectId },
         data: {
+          verifiedAt: null,
+          verificationToken: randomBytes(32).toString("hex"),
           scopes: {
             create: parsed.data.map(({ type, value, enabled }) => ({ type, value, enabled })),
           },
@@ -180,7 +338,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       });
       return updatedProject;
     });
-    res.status(200).json(updatedProject);
+    res.status(200).json({
+      id: updatedProject.id,
+      name: updatedProject.name,
+      verifiedAt: updatedProject.verifiedAt,
+      scopes: updatedProject.scopes,
+    });
     return;
   }
 

@@ -96,6 +96,33 @@ const openApi = {
         responses: { "201": { description: "Persisted project" }, "422": { description: "Invalid project or scope rules" } },
       },
     },
+    "/v1/projects/{id}/verification-token": {
+      post: {
+        summary: "Get the DNS TXT ownership challenge for a project domain",
+        description: "Returns a TXT record name and value for an exact allowed domain. Ownership verification does not enable active scanners.",
+        security: [{ sessionCookie: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+        responses: {
+          "200": { description: "DNS TXT record to publish" },
+          "401": { description: "Authentication required" },
+          "422": { description: "No exact domain allow rule exists" },
+        },
+      },
+    },
+    "/v1/projects/{id}/verify-domain": {
+      post: {
+        summary: "Verify project domain ownership with DNS TXT",
+        description: "Checks for the exact generated TXT value. Scope changes invalidate prior verification.",
+        security: [{ sessionCookie: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+        responses: {
+          "200": { description: "Domain verified" },
+          "401": { description: "Authentication required" },
+          "409": { description: "TXT record not yet found or verification challenge missing" },
+          "503": { description: "DNS verification service unavailable" },
+        },
+      },
+    },
     "/v1/scans": {
       get: {
         summary: "List scans owned by the authenticated user",

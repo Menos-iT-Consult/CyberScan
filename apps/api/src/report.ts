@@ -1,7 +1,13 @@
 import type { Finding } from "@cyberscan/shared";
 import { randomUUID } from "node:crypto";
 
-export function buildReport(scanId: string, target: string, results: Array<{ kind: string; payload: Record<string, unknown> }>) {
+export type ReconResult = { kind: string; payload: Record<string, unknown> };
+
+export function parseOutputToFindings(
+  scanId: string,
+  target: string,
+  results: ReconResult[],
+): Finding[] {
   const findings: Finding[] = [];
   const http = results.find((result) => result.kind === "HTTP_HEADERS");
   const headers = http?.payload?.headers as Record<string, string> | undefined;
@@ -63,6 +69,15 @@ export function buildReport(scanId: string, target: string, results: Array<{ kin
     }
   }
 
+  return findings;
+}
+
+export function buildReport(
+  scanId: string,
+  target: string,
+  results: ReconResult[],
+  findings = parseOutputToFindings(scanId, target, results),
+) {
   const suggestions = [
     "Review all observed endpoints and remove stale DNS or certificate assets.",
     "Adopt security headers through a centralized reverse-proxy configuration.",

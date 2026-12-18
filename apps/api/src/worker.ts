@@ -4,10 +4,8 @@ import { Worker, Queue } from "bullmq";
 import { prisma } from "./prisma.js";
 import { createRedisConnection } from "./redis.js";
 import { buildReport } from "./report.js";
-import { normalizeTarget, validateScope } from "./scope.js";
-import { runPassiveRecon } from "./recon.js";
+import { getToolRunner } from "./tool-registry.js";
 import { scanOptionsSchema } from "@cyberscan/shared";
-import { getScanCost } from "./scan-cost.js";
 
 const QUEUE_NAME = "cyberscan-recon";
 const redisUrl = process.env.REDIS_URL;
@@ -20,12 +18,6 @@ if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 10) {
 const connection = createRedisConnection(redisUrl);
 const publisher = createRedisConnection(redisUrl);
 const queue = new Queue(QUEUE_NAME, { connection });
-
-function costForType(type: string): number {
-  const cost = getScanCost(type);
-  if (cost === null) throw new Error(`Unsupported scan type: ${type}`);
-  return cost;
-}
 
 async function writeLog(
   scanId: string,
@@ -65,10 +57,9 @@ async function processScan(scanId: string) {
   });
   if (!scan || scan.status === ScanStatus.SUCCEEDED || scan.status === ScanStatus.FAILED || scan.status === ScanStatus.CANCELLED) return;
 
-  const target = normalizeTarget(scan.target);
-  if (!target) throw new Error("Stored scan target is invalid.");
-  const scope = validateScope(target, scan.project.scopes);
-  if (!scope.allowed) throw new Error(scope.reason);
+  const runner = getToolRunner(scan.type);
+  if (!runner) throw new Error(`Unsupported scan type: ${scan.type}`);
+  const target = await runner.validateTarget(scan.target, scan.project.scopes);
 
   const started = await prisma.scan.updateMany({
     where: { id: scanId, status: { in: [ScanStatus.QUEUED, ScanStatus.RUNNING] } },
@@ -76,13 +67,19 @@ async function processScan(scanId: string) {
   });
   if (started.count === 0) return;
   await writeLog(scanId, "info", "scope", "Authorization scope and public-address checks passed", { target });
-  await writeLog(scanId, "info", "recon", `Starting passive ${scan.type} checks`, { target });
 
   const parsedOptions = scanOptionsSchema.safeParse(scan.options ?? {});
   if (!parsedOptions.success) throw new Error("Stored tool options are invalid.");
-  const results = await runPassiveRecon(target, scan.type, parsedOptions.data);
-  const report = buildReport(scanId, target, results);
-  const credits = costForType(scan.type);
+  const credits = runner.estimateCredits();
+  const results = await runner.run({
+    scanId,
+    target,
+    type: runner.type,
+    options: parsedOptions.data,
+    scopes: scan.project.scopes,
+  }, (event) => writeLog(scanId, event.level, event.stage, event.message, event.metadata));
+  const findings = runner.parseOutputToFindings(scanId, target, results);
+  const report = buildReport(scanId, target, results, findings);
   const generatedAt = new Date(report.generatedAt);
 
   await prisma.$transaction(async (transaction) => {

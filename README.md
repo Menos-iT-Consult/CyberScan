@@ -63,6 +63,7 @@ The Daemon is continuously provisioned in region `iad1` and consumes the Vercel 
 ## Scan safeguards and accounting
 
 - Every scan requires a signed-in user, explicit authorization acknowledgement, an owned project, an allow-scope match, and public DNS resolution.
+- Project owners can request a unique `_cyberscan-verification.<domain>` TXT challenge and verify it from the Projects page. Changing project scopes invalidates the prior ownership verification. This proves DNS control; it does not enable active scanners.
 - Explicit deny rules take precedence. Exact domain rules authorize only the exact domain; wildcard rules authorize the apex and its subdomains.
 - Private, loopback, link-local, metadata, reserved, and IPv4-mapped private destinations are blocked. TLS and HTTPS requests pin to the validated public address, use `HEAD`, and do not follow redirects.
 - Email checks query SPF/DMARC and only a user-supplied DKIM selector. RDAP uses IANA bootstrap registries and RIPE Stat for ASN context; archived URLs come from the Internet Archive and are filtered to the scoped domain. Remote responses have byte/time bounds; no target content is crawled.

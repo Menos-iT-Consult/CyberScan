@@ -5,6 +5,7 @@ import { Globe2, Plus, ShieldCheck } from "lucide-react";
 
 type Scope = { id: string; type: string; value: string; enabled: boolean };
 type Project = { id: string; name: string; verifiedAt: string | null; scopes: Scope[] };
+type VerificationChallenge = { domain: string; recordName: string; recordValue: string };
 
 export default function ProjectsManager() {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -14,6 +15,9 @@ export default function ProjectsManager() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [challenges, setChallenges] = useState<Record<string, VerificationChallenge>>({});
+  const [verificationMessages, setVerificationMessages] = useState<Record<string, string>>({});
+  const [verificationBusy, setVerificationBusy] = useState<string | null>(null);
 
   const loadProjects = useCallback(async () => {
     setLoading(true);
@@ -63,6 +67,43 @@ export default function ProjectsManager() {
     }
   }
 
+  async function requestVerificationChallenge(projectId: string) {
+    setVerificationBusy(projectId);
+    setVerificationMessages((current) => ({ ...current, [projectId]: "" }));
+    try {
+      const response = await fetch(`/api/v1/projects/${projectId}/verification-token`, { method: "POST" });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.message ?? "Could not create a DNS challenge.");
+      setChallenges((current) => ({ ...current, [projectId]: payload as VerificationChallenge }));
+    } catch (reason) {
+      setVerificationMessages((current) => ({
+        ...current,
+        [projectId]: reason instanceof Error ? reason.message : "Could not create a DNS challenge.",
+      }));
+    } finally {
+      setVerificationBusy(null);
+    }
+  }
+
+  async function verifyProjectDomain(projectId: string) {
+    setVerificationBusy(projectId);
+    setVerificationMessages((current) => ({ ...current, [projectId]: "" }));
+    try {
+      const response = await fetch(`/api/v1/projects/${projectId}/verify-domain`, { method: "POST" });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.message ?? "Could not verify domain ownership.");
+      setVerificationMessages((current) => ({ ...current, [projectId]: "Domain ownership verified." }));
+      await loadProjects();
+    } catch (reason) {
+      setVerificationMessages((current) => ({
+        ...current,
+        [projectId]: reason instanceof Error ? reason.message : "Could not verify domain ownership.",
+      }));
+    } finally {
+      setVerificationBusy(null);
+    }
+  }
+
   return (
     <div className="min-w-0 p-4 sm:p-6">
       <header className="mb-6"><h1 className="text-lg font-semibold">Projects & scope</h1><p className="text-xs text-gray-500">Projects are private to your account. Define the assets you are authorized to assess.</p></header>
@@ -80,6 +121,21 @@ export default function ProjectsManager() {
             projects.map((project) => <article key={project.id} className="rounded-lg border border-line bg-panel">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-4 sm:p-5"><div className="flex min-w-0 items-center gap-3"><div className="grid size-10 shrink-0 place-items-center rounded-md bg-muted"><Globe2 className="text-gray-300" size={18}/></div><div className="min-w-0"><h2 className="break-words text-sm font-medium">{project.name}</h2><p className="mt-1 text-xs text-gray-500">{project.scopes.length} scope rule{project.scopes.length === 1 ? "" : "s"}</p></div></div><span className={`flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-xs ${project.verifiedAt ? "bg-emerald/10 text-emerald" : "bg-muted text-gray-400"}`}><ShieldCheck size={12}/>{project.verifiedAt ? "DNS verified" : "Not verified"}</span></div>
               <ul className="space-y-2 p-4 sm:p-5">{project.scopes.map((scope) => <li key={scope.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-line px-3 py-2 font-mono text-xs"><span className="min-w-0 break-all">{scope.value}</span><span className={`shrink-0 ${scope.type.startsWith("ALLOW") ? "text-emerald" : "text-rose-400"}`}>{scope.type.replace("_", " ")}</span></li>)}</ul>
+              {!project.verifiedAt && <div className="border-t border-line p-4 sm:p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div><h3 className="text-sm font-medium">DNS TXT ownership verification</h3><p className="mt-1 text-xs text-gray-500">Prove control of an exact allowed domain with a DNS TXT record. Verification alone does not enable active scanning.</p></div>
+                  {!challenges[project.id] && <button type="button" disabled={verificationBusy === project.id} onClick={() => void requestVerificationChallenge(project.id)} className="rounded-md border border-line px-3 py-2 text-xs text-gray-300 hover:bg-muted disabled:opacity-50">{verificationBusy === project.id ? "Loading…" : "Get TXT record"}</button>}
+                </div>
+                {challenges[project.id] && <div className="mt-4 rounded-md border border-line bg-ink p-3">
+                  <p className="text-xs leading-5 text-gray-400">Add this TXT record to DNS, wait for it to propagate, then verify:</p>
+                  <dl className="mt-3 space-y-3 text-xs">
+                    <div><dt className="text-gray-600">Record name</dt><dd className="mt-1 break-all font-mono text-gray-300">{challenges[project.id].recordName}</dd></div>
+                    <div><dt className="text-gray-600">TXT value</dt><dd className="mt-1 break-all font-mono text-gray-300">{challenges[project.id].recordValue}</dd></div>
+                  </dl>
+                  <button type="button" disabled={verificationBusy === project.id} onClick={() => void verifyProjectDomain(project.id)} className="mt-4 rounded-md bg-amber px-3 py-2 text-xs font-medium text-amber-contrast hover:bg-amber-hover disabled:opacity-50">{verificationBusy === project.id ? "Checking DNS…" : "Verify DNS record"}</button>
+                </div>}
+                {verificationMessages[project.id] && <p role="status" className="mt-3 text-xs text-gray-400">{verificationMessages[project.id]}</p>}
+              </div>}
             </article>)}
       </div>
     </div>
