@@ -2,7 +2,7 @@
 
 import { type FormEvent, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Radar, ShieldCheck } from "lucide-react";
+import { ArrowRight, Github, Radar, ShieldCheck } from "lucide-react";
 import ThemeToggle from "../components/theme-toggle";
 import { authClient } from "../../lib/auth-client";
 
@@ -39,17 +39,20 @@ export default function LoginPage() {
     }
   }
 
-  async function signInWithGoogle() {
+  async function signInWith(provider: "google" | "github") {
     setBusy(true);
     setError("");
     try {
-      const result = await authClient.signIn.social({ provider: "google", callbackURL: "/dashboard" });
-      if (result.error) throw new Error(result.error.message ?? "Google sign-in failed.");
+      const result = await authClient.signIn.social({ provider, callbackURL: "/dashboard" });
+      if (result.error) throw new Error(result.error.message ?? `${provider === "google" ? "Google" : "GitHub"} sign-in failed.`);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Google sign-in failed.");
+      setError(reason instanceof Error ? reason.message : `${provider === "google" ? "Google" : "GitHub"} sign-in failed.`);
       setBusy(false);
     }
   }
+
+  const googleEnabled = process.env.NEXT_PUBLIC_GOOGLE_AUTH_ENABLED === "true";
+  const githubEnabled = process.env.NEXT_PUBLIC_GITHUB_AUTH_ENABLED === "true";
 
   return (
     <main className="grid min-h-screen place-items-center bg-ink px-5 py-12 text-gray-100">
@@ -71,9 +74,12 @@ export default function LoginPage() {
             {busy ? "Please wait…" : mode === "sign-in" ? "Sign in" : "Create account"} <ArrowRight size={15}/>
           </button>
         </form>
-        {process.env.NEXT_PUBLIC_GOOGLE_AUTH_ENABLED === "true" && <>
+        {(googleEnabled || githubEnabled) && <>
           <div className="my-5 flex items-center gap-3 text-xs text-gray-600"><span className="h-px flex-1 bg-line"/><span>OR</span><span className="h-px flex-1 bg-line"/></div>
-          <button disabled={busy} onClick={signInWithGoogle} className="w-full rounded-md border border-line px-4 py-2.5 text-sm hover:bg-muted disabled:opacity-50">Continue with Google</button>
+          <div className="space-y-2">
+            {googleEnabled && <button type="button" disabled={busy} onClick={() => void signInWith("google")} className="w-full rounded-md border border-line px-4 py-2.5 text-sm hover:bg-muted disabled:opacity-50">Continue with Google</button>}
+            {githubEnabled && <button type="button" disabled={busy} onClick={() => void signInWith("github")} className="flex w-full items-center justify-center gap-2 rounded-md border border-line px-4 py-2.5 text-sm hover:bg-muted disabled:opacity-50"><Github size={16}/>Continue with GitHub</button>}
+          </div>
         </>}
         <p className="mt-6 text-center text-sm text-gray-500">
           {mode === "sign-in" ? "New to CyberScan? " : "Already have an account? "}
@@ -81,7 +87,7 @@ export default function LoginPage() {
             {mode === "sign-in" ? "Create an account" : "Sign in"}
           </button>
         </p>
-        {mode === "sign-up" && <p className="mt-4 text-center text-xs text-gray-600">Email verification is required. Google sign-in requires OAuth credentials configured by the administrator.</p>}
+        {mode === "sign-up" && <p className="mt-4 text-center text-xs text-gray-600">Email verification is required for password sign-up. Social sign-in providers must be configured by the administrator.</p>}
       </section>
     </main>
   );

@@ -22,6 +22,8 @@ const mailer = smtpHost && smtpUser && smtpPassword && smtpFrom
 
 const googleClientId = process.env.GOOGLE_CLIENT_ID;
 const googleClientSecret = process.env.GOOGLE_CLIENT_SECRET;
+const githubClientId = process.env.GITHUB_CLIENT_ID;
+const githubClientSecret = process.env.GITHUB_CLIENT_SECRET;
 
 function createAuth() {
   const secret = process.env.BETTER_AUTH_SECRET
@@ -40,6 +42,9 @@ function createAuth() {
   }
   if (Boolean(googleClientId) !== Boolean(googleClientSecret)) {
     throw new Error("Configure GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET together.");
+  }
+  if (Boolean(githubClientId) !== Boolean(githubClientSecret)) {
+    throw new Error("Configure GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET together.");
   }
   const baseURL = process.env.BETTER_AUTH_URL
     ?? (process.env.NODE_ENV === "development" ? "http://localhost:3000" : undefined);
@@ -99,9 +104,14 @@ function createAuth() {
         });
       },
     },
-    socialProviders: googleClientId && googleClientSecret
-      ? { google: { clientId: googleClientId, clientSecret: googleClientSecret } }
-      : {},
+    socialProviders: {
+      ...(googleClientId && googleClientSecret
+        ? { google: { clientId: googleClientId, clientSecret: googleClientSecret } }
+        : {}),
+      ...(githubClientId && githubClientSecret
+        ? { github: { clientId: githubClientId, clientSecret: githubClientSecret } }
+        : {}),
+    },
   };
   return betterAuth(options);
 }

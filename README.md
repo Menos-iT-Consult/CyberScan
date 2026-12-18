@@ -32,7 +32,7 @@ npm run dev
 
 The local `.env.example` database URL matches `docker-compose.yml`. Use valid PostgreSQL credentials if you change it. The migration command must succeed before authentication, projects, credits, or scans can persist. The development launcher starts Next.js, the API documentation listener, and (when `REDIS_URL` is set) the BullMQ worker. Open `http://localhost:3000`; the API docs listener is at `http://localhost:4000/docs`.
 
-Email/password signup requires working SMTP credentials for email verification. Google sign-in requires OAuth credentials in Google Cloud. The local worker uses Redis at `REDIS_URL` and listens for health checks on port 8790.
+Email/password signup requires working SMTP credentials for email verification. Google sign-in requires OAuth credentials from Google Cloud; GitHub sign-in requires an OAuth App configured in GitHub Developer Settings. The local worker uses Redis at `REDIS_URL` and listens for health checks on port 8790.
 
 ## Vercel deployment
 
@@ -47,8 +47,12 @@ Configure these Vercel environment variables for **Production**:
 | `BETTER_AUTH_SECRET` | Random session/auth secret, at least 32 characters |
 | `BETTER_AUTH_URL` | Canonical HTTPS application URL |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Email verification |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Optional Google OAuth |
-| `NEXT_PUBLIC_GOOGLE_AUTH_ENABLED` | Set to `true` only when Google OAuth is configured |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google OAuth credentials from Google Cloud |
+| `NEXT_PUBLIC_GOOGLE_AUTH_ENABLED` | Set to `true` to show Google sign-in after configuring its credentials |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub OAuth App credentials |
+| `NEXT_PUBLIC_GITHUB_AUTH_ENABLED` | Set to `true` to show GitHub sign-in after configuring its credentials |
+
+For Google OAuth, register `https://your-domain/api/auth/callback/google` in Google Cloud. For GitHub OAuth, set the authorization callback URL to `https://your-domain/api/auth/callback/github`. Use the matching localhost callback URLs during local development. Set each provider's client ID and secret, and its `NEXT_PUBLIC_*_AUTH_ENABLED=true` flag in the deployment environment; never commit credentials.
 
 Apply migrations from a machine that can reach the production database with `npm run db:migrate` before deploying. Scans are intentionally disabled on Vercel preview deployments and `vercel dev`, because Vercel Daemons run only for production deployments. For local scans, run `npm run dev` with valid PostgreSQL and Redis URLs.
 

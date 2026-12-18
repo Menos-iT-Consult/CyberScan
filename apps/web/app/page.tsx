@@ -35,7 +35,7 @@ export default function Home() {
 
       <section id="features" className="border-y border-line bg-panel px-6 py-20">
         <div className="mx-auto grid max-w-7xl gap-6 md:grid-cols-3">
-          {[["Scope-first workspace","Create private projects and explicitly record the domain scope you are authorized to assess."],["Account security","Email verification, Google OAuth, and database-backed sessions protect your account."],["Scan execution","Scanning, reporting, credits, and payment processing are not enabled in this deployment."]].map(([title,copy]) => <article key={title} className="rounded-lg border border-line bg-ink p-6"><ShieldCheck className="mb-5 text-gray-400" size={20}/><h3 className="font-medium">{title}</h3><p className="mt-2 text-sm leading-6 text-gray-400">{copy}</p></article>)}
+          {[["Scope-first workspace","Create private projects and explicitly record the domain scope you are authorized to assess."],["Account security","Email verification, Google and GitHub OAuth, and database-backed sessions protect your account."],["Scan execution","Scanning, reporting, credits, and payment processing are not enabled in this deployment."]].map(([title,copy]) => <article key={title} className="rounded-lg border border-line bg-ink p-6"><ShieldCheck className="mb-5 text-gray-400" size={20}/><h3 className="font-medium">{title}</h3><p className="mt-2 text-sm leading-6 text-gray-400">{copy}</p></article>)}
         </div>
       </section>
 
