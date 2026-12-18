@@ -11,7 +11,7 @@
     "worker": "node dist/worker.js",
     "worker:dev": "tsx watch src/worker.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsx --test test/scope.test.ts",
+    "test": "tsx --test test/scope.test.ts test/redis.test.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
     "db:push": "prisma db push"
@@ -34,6 +34,10 @@
     "./scope": {
       "types": "./dist/scope.d.ts",
       "import": "./dist/scope.js"
+    },
+    "./redis": {
+      "types": "./dist/redis.d.ts",
+      "import": "./dist/redis.js"
     }
   },
   "dependencies": {

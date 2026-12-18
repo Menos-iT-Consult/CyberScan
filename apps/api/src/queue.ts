@@ -1,6 +1,7 @@
 import { Queue } from "bullmq";
-import { Redis } from "ioredis";
+import type { Redis } from "ioredis";
 import { createHash, randomUUID } from "node:crypto";
+import { createRedisConnection } from "./redis.js";
 
 const QUEUE_NAME = "cyberscan-recon";
 const RATE_WINDOW_MS = 60_000;
@@ -12,9 +13,7 @@ let connection: Redis | undefined;
 let queue: Queue | undefined;
 
 function getRedisConnection() {
-  const url = process.env.REDIS_URL;
-  if (!url) throw new Error("REDIS_URL must be configured before launching scans.");
-  connection ??= new Redis(url, { maxRetriesPerRequest: null });
+  connection ??= createRedisConnection();
   return connection;
 }
 
@@ -25,6 +24,10 @@ export function getScanQueue() {
 
 export async function subscribeToScanLogs(scanId: string): Promise<Redis> {
   const subscriber = getRedisConnection().duplicate();
+  subscriber.on("error", (error) => {
+    const code = "code" in error && typeof error.code === "string" ? error.code : "UNKNOWN";
+    console.error("Redis scan-log subscriber error", code);
+  });
   await subscriber.subscribe(`scan:${scanId}:logs`);
   return subscriber;
 }

@@ -56,6 +56,8 @@ For Google OAuth, register `https://your-domain/api/auth/callback/google` in Goo
 
 Apply migrations from a machine that can reach the production database with `npm run db:migrate` before deploying. Scans are intentionally disabled on Vercel preview deployments and `vercel dev`, because Vercel Daemons run only for production deployments. For local scans, run `npm run dev` with valid PostgreSQL and Redis URLs.
 
+For Upstash, set `REDIS_URL` to the connection URL (not the `redis-cli` command). Use `rediss://default:<token>@<host>:6379`; the app also enforces TLS for Upstash hosts.
+
 The Daemon is continuously provisioned in region `iad1` and consumes the Vercel plan's provisioned-memory quota while idle. Review [Vercel Daemon quotas](https://vercel.com/docs/daemons/limits) before enabling it on a quota-limited plan.
 
 ## Scan safeguards and accounting

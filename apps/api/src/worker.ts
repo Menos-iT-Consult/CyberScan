@@ -1,8 +1,8 @@
 import { createServer } from "node:http";
 import { Prisma, ScanStatus } from "@prisma/client";
 import { Worker, Queue } from "bullmq";
-import { Redis } from "ioredis";
 import { prisma } from "./prisma.js";
+import { createRedisConnection } from "./redis.js";
 import { buildReport } from "./report.js";
 import { normalizeTarget, validateScope } from "./scope.js";
 import { runPassiveRecon } from "./recon.js";
@@ -15,8 +15,8 @@ if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 10) {
   throw new Error("WORKER_CONCURRENCY must be an integer between 1 and 10.");
 }
 
-const connection = new Redis(redisUrl, { maxRetriesPerRequest: null });
-const publisher = new Redis(redisUrl, { maxRetriesPerRequest: null });
+const connection = createRedisConnection(redisUrl);
+const publisher = createRedisConnection(redisUrl);
 const queue = new Queue(QUEUE_NAME, { connection });
 
 function costForType(type: string): number {
