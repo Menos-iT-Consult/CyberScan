@@ -12,7 +12,7 @@
     "worker:dev": "tsx watch src/worker.ts",
     "pretest": "npm run build --workspace=@cyberscan/shared",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsx --test test/scope.test.ts test/redis.test.ts test/recon.test.ts test/tool-registry.test.ts test/domain-verification.test.ts test/active-scan.test.ts test/docs.test.ts",
+    "test": "tsx --test test/scope.test.ts test/redis.test.ts test/recon.test.ts test/tool-registry.test.ts test/domain-verification.test.ts test/active-scan.test.ts test/api-keys.test.ts test/docs.test.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
     "db:push": "prisma db push"
@@ -27,6 +27,10 @@
     "./auth": {
       "types": "./dist/auth.d.ts",
       "import": "./dist/auth.js"
+    },
+    "./api-keys": {
+      "types": "./dist/api-keys.d.ts",
+      "import": "./dist/api-keys.js"
     },
     "./queue": {
       "types": "./dist/queue.d.ts",

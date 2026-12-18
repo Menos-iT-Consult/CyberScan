@@ -88,11 +88,14 @@ export const createWebhookSchema = z.object({
   events: z.array(z.enum(["scan.completed", "scan.failed"])).min(1),
 });
 
+export const API_KEY_SCOPES = ["scope:read", "scans:write", "reports:read"] as const;
+
 export const apiKeyCreateSchema = z.object({
   name: z.string().min(2).max(80),
-  scopes: z.array(z.enum(["scope:read", "scans:write", "reports:read"])).min(1),
+  scopes: z.array(z.enum(API_KEY_SCOPES)).min(1),
 });
 
+export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
 export type ScopeRule = z.infer<typeof scopeRuleSchema>;
 export type CreateProjectInput = z.infer<typeof createProjectSchema>;
 export type CreateScanInput = z.infer<typeof createScanSchema>;

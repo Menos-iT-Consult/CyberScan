@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
+import { createApiKeyCredentials, getRequiredApiKeyScope, hashApiKey, parseBearerApiKey } from "@cyberscan/api/api-keys";
 import { getAuth, prisma } from "@cyberscan/api/auth";
 import { createDomainVerificationChallenge, verifyDomainTxtRecord } from "@cyberscan/api/domain-verification";
 import { loadRuntimeConfig } from "@cyberscan/core/config";
@@ -15,13 +16,14 @@ import { consumeScanLaunchLimit, getScanQueue, publishScanLog, subscribeToScanLo
 import { getScanCost } from "@cyberscan/api/scan-cost";
 import { assertPublicResolution, normalizeTarget, validateScope } from "@cyberscan/api/scope";
 import { getActiveToolRunner, hasActiveToolRunners } from "@cyberscan/api/runners/active";
-import { createProjectSchema, createScanSchema } from "@cyberscan/shared";
+import { apiKeyCreateSchema, createProjectSchema, createScanSchema } from "@cyberscan/shared";
 import { toNodeHandler, fromNodeHeaders } from "better-auth/node";
 import type { NextApiRequest, NextApiResponse } from "next";
 import { z } from "zod";
 
 const PUBLIC_READ_ONLY_PATHS = new Set(["/health", "/docs", "/openapi.json"]);
 const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_ACTIVE_API_KEYS = 10;
 let authHandler: ReturnType<typeof toNodeHandler> | undefined;
 
 function getNodeAuthHandler() {
@@ -50,7 +52,53 @@ async function readJsonBody(req: NextApiRequest): Promise<unknown> {
 }
 
 function sendError(res: NextApiResponse, status: number, error: string, message: string) {
+  if (res.headersSent) return;
   res.status(status).json({ error, message });
+}
+
+type AuthenticatedSession = {
+  user: { id: string };
+  authType: "session" | "apiKey";
+};
+
+async function getAuthenticatedSession(req: NextApiRequest, res: NextApiResponse): Promise<AuthenticatedSession | null> {
+  const bearer = parseBearerApiKey(req.headers.authorization);
+  if (bearer.kind === "invalid") {
+    sendError(res, 401, "INVALID_API_KEY", "Provide a valid CyberScan API key using the Bearer authorization scheme.");
+    return null;
+  }
+  if (bearer.kind === "key") {
+    const requiredScope = getRequiredApiKeyScope(req.url?.replace(/^\/api(?=\/|\?|$)/, "").split("?", 1)[0] ?? "/", req.method ?? "GET");
+    if (!requiredScope) {
+      sendError(res, 403, "API_KEY_SCOPE_REQUIRED", "API keys cannot access this operation.");
+      return null;
+    }
+    const key = await prisma.apiKey.findUnique({
+      where: { keyHash: hashApiKey(bearer.secret) },
+      select: { id: true, userId: true, scopes: true, revokedAt: true },
+    });
+    if (!key || key.revokedAt) {
+      sendError(res, 401, "INVALID_API_KEY", "The API key is invalid or has been revoked.");
+      return null;
+    }
+    const scopes = Array.isArray(key.scopes) ? key.scopes : [];
+    if (!scopes.includes(requiredScope)) {
+      sendError(res, 403, "API_KEY_SCOPE_DENIED", `This API key requires the ${requiredScope} scope.`);
+      return null;
+    }
+    const used = await prisma.apiKey.updateMany({
+      where: { id: key.id, revokedAt: null },
+      data: { lastUsedAt: new Date() },
+    });
+    if (used.count !== 1) {
+      sendError(res, 401, "INVALID_API_KEY", "The API key is invalid or has been revoked.");
+      return null;
+    }
+    return { user: { id: key.userId }, authType: "apiKey" };
+  }
+
+  const session = await getAuth().api.getSession({ headers: fromNodeHeaders(req.headers) });
+  return session ? { user: { id: session.user.id }, authType: "session" } : null;
 }
 
 function hasSameOrigin(req: NextApiRequest): boolean {
@@ -92,8 +140,114 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return;
   }
 
-  if (pathname === "/v1/projects") {
+  if (pathname === "/v1/api-keys") {
     const session = await getAuth().api.getSession({ headers: fromNodeHeaders(req.headers) });
+    if (!session) {
+      sendError(res, 401, "UNAUTHORIZED", "Sign in to manage API keys.");
+      return;
+    }
+    if (req.method === "GET") {
+      const keys = await prisma.apiKey.findMany({
+        where: { userId: session.user.id },
+        select: { id: true, name: true, keyPrefix: true, scopes: true, lastUsedAt: true, revokedAt: true, createdAt: true },
+        orderBy: { createdAt: "desc" },
+      });
+      res.status(200).json({ data: keys });
+      return;
+    }
+    if (req.method !== "POST") {
+      res.setHeader("Allow", "GET, POST");
+      sendError(res, 405, "METHOD_NOT_ALLOWED", "Use GET or POST to manage API keys.");
+      return;
+    }
+    if (!hasSameOrigin(req)) {
+      sendError(res, 403, "ORIGIN_REJECTED", "API-key changes must originate from this site.");
+      return;
+    }
+    let body: unknown;
+    try {
+      body = await readJsonBody(req);
+    } catch (error) {
+      sendError(res, error instanceof SyntaxError ? 400 : 413, "INVALID_BODY", error instanceof Error ? error.message : "Invalid JSON request body.");
+      return;
+    }
+    const parsed = apiKeyCreateSchema.safeParse(body);
+    if (!parsed.success) {
+      res.status(422).json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() });
+      return;
+    }
+    const credentials = createApiKeyCredentials();
+    const key = await prisma.$transaction(async (transaction) => {
+      await transaction.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtext(${session.user.id}))`;
+      const activeKeyCount = await transaction.apiKey.count({ where: { userId: session.user.id, revokedAt: null } });
+      if (activeKeyCount >= MAX_ACTIVE_API_KEYS) return null;
+      const createdKey = await transaction.apiKey.create({
+        data: {
+          userId: session.user.id,
+          name: parsed.data.name,
+          keyPrefix: credentials.keyPrefix,
+          keyHash: credentials.keyHash,
+          scopes: parsed.data.scopes,
+        },
+        select: { id: true, name: true, keyPrefix: true, scopes: true, createdAt: true },
+      });
+      await transaction.auditLog.create({
+        data: {
+          userId: session.user.id,
+          action: "api_key.created",
+          targetId: createdKey.id,
+          metadata: { keyPrefix: createdKey.keyPrefix, scopes: parsed.data.scopes },
+        },
+      });
+      return createdKey;
+    });
+    if (!key) {
+      sendError(res, 409, "API_KEY_LIMIT_REACHED", `You may have at most ${MAX_ACTIVE_API_KEYS} active API keys.`);
+      return;
+    }
+    res.status(201).json({ ...key, secret: credentials.secret });
+    return;
+  }
+
+  const apiKeyRevokeMatch = pathname.match(/^\/v1\/api-keys\/([0-9a-f-]+)$/i);
+  if (apiKeyRevokeMatch) {
+    const session = await getAuth().api.getSession({ headers: fromNodeHeaders(req.headers) });
+    if (!session) {
+      sendError(res, 401, "UNAUTHORIZED", "Sign in to revoke API keys.");
+      return;
+    }
+    if (req.method !== "DELETE") {
+      res.setHeader("Allow", "DELETE");
+      sendError(res, 405, "METHOD_NOT_ALLOWED", "Use DELETE to revoke an API key.");
+      return;
+    }
+    if (!hasSameOrigin(req)) {
+      sendError(res, 403, "ORIGIN_REJECTED", "API-key changes must originate from this site.");
+      return;
+    }
+    const keyId = apiKeyRevokeMatch[1];
+    const revokedAt = new Date();
+    const result = await prisma.$transaction(async (transaction) => {
+      const revoked = await transaction.apiKey.updateMany({
+        where: { id: keyId, userId: session.user.id, revokedAt: null },
+        data: { revokedAt },
+      });
+      if (revoked.count !== 1) return false;
+      await transaction.auditLog.create({
+        data: { userId: session.user.id, action: "api_key.revoked", targetId: keyId },
+      });
+      return true;
+    });
+    if (!result) {
+      sendError(res, 404, "NOT_FOUND", "Active API key not found.");
+      return;
+    }
+    res.status(200).json({ id: keyId, revokedAt: revokedAt.toISOString() });
+    return;
+  }
+
+  if (pathname === "/v1/projects") {
+    const session = await getAuthenticatedSession(req, res);
     if (!session) {
       sendError(res, 401, "UNAUTHORIZED", "Sign in to access your projects.");
       return;
@@ -159,7 +313,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   const verificationTokenMatch = pathname.match(/^\/v1\/projects\/([^/]+)\/verification-token$/);
   if (verificationTokenMatch) {
-    const session = await getAuth().api.getSession({ headers: fromNodeHeaders(req.headers) });
+    const session = await getAuthenticatedSession(req, res);
     if (!session) {
       sendError(res, 401, "UNAUTHORIZED", "Sign in to manage domain verification.");
       return;
@@ -224,7 +378,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   const verifyDomainMatch = pathname.match(/^\/v1\/projects\/([^/]+)\/verify-(?:domain|dns)$/);
   if (verifyDomainMatch) {
-    const session = await getAuth().api.getSession({ headers: fromNodeHeaders(req.headers) });
+    const session = await getAuthenticatedSession(req, res);
     if (!session) {
       sendError(res, 401, "UNAUTHORIZED", "Sign in to verify domain ownership.");
       return;
@@ -309,7 +463,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   const scopesMatch = pathname.match(/^\/v1\/projects\/([^/]+)\/scopes$/);
   if (scopesMatch) {
-    const session = await getAuth().api.getSession({ headers: fromNodeHeaders(req.headers) });
+    const session = await getAuthenticatedSession(req, res);
     if (!session) {
       sendError(res, 401, "UNAUTHORIZED", "Sign in to modify project scopes.");
       return;
@@ -375,7 +529,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   const activeScanMatch = pathname.match(/^\/v1\/projects\/([^/]+)\/active-scan$/);
   if (activeScanMatch) {
-    const session = await getAuth().api.getSession({ headers: fromNodeHeaders(req.headers) });
+    const session = await getAuthenticatedSession(req, res);
     if (!session) {
       sendError(res, 401, "UNAUTHORIZED", "Sign in to manage project scan settings.");
       return;
@@ -488,7 +642,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   if (pathname === "/v1/credits/balance") {
-    const session = await getAuth().api.getSession({ headers: fromNodeHeaders(req.headers) });
+    const session = await getAuthenticatedSession(req, res);
     if (!session) {
       sendError(res, 401, "UNAUTHORIZED", "Sign in to view your credit balance.");
       return;
@@ -521,7 +675,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   if (pathname === "/v1/scans/upload") {
-    const session = await getAuth().api.getSession({ headers: fromNodeHeaders(req.headers) });
+    const session = await getAuthenticatedSession(req, res);
     if (!session) {
       sendError(res, 401, "UNAUTHORIZED", "Sign in to scan an uploaded file.");
       return;
@@ -531,7 +685,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       sendError(res, 405, "METHOD_NOT_ALLOWED", "Use POST to scan an uploaded file.");
       return;
     }
-    if (!hasSameOrigin(req)) {
+    if (session.authType !== "apiKey" && !hasSameOrigin(req)) {
       sendError(res, 403, "ORIGIN_REJECTED", "File scans must originate from this site.");
       return;
     }
@@ -825,7 +979,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   if (pathname === "/v1/scans") {
-    const session = await getAuth().api.getSession({ headers: fromNodeHeaders(req.headers) });
+    const session = await getAuthenticatedSession(req, res);
     if (!session) {
       sendError(res, 401, "UNAUTHORIZED", "Sign in to access scans.");
       return;
@@ -849,7 +1003,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       sendError(res, 503, "WORKER_UNAVAILABLE", "Passive scans run only on production deployments; Vercel Daemons are not available in previews or vercel dev.");
       return;
     }
-    if (!hasSameOrigin(req)) {
+    if (session.authType !== "apiKey" && !hasSameOrigin(req)) {
       sendError(res, 403, "ORIGIN_REJECTED", "Scan requests must originate from this site.");
       return;
     }
@@ -1105,7 +1259,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   const scanMatch = pathname.match(/^\/v1\/scans\/([0-9a-f-]+)(?:\/(report|logs|stream))?$/i);
   if (scanMatch) {
-    const session = await getAuth().api.getSession({ headers: fromNodeHeaders(req.headers) });
+    const session = await getAuthenticatedSession(req, res);
     if (!session) {
       sendError(res, 401, "UNAUTHORIZED", "Sign in to access this scan.");
       return;
@@ -1295,7 +1449,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   if (pathname === "/v1/findings") {
-    const session = await getAuth().api.getSession({ headers: fromNodeHeaders(req.headers) });
+    const session = await getAuthenticatedSession(req, res);
     if (!session) {
       sendError(res, 401, "UNAUTHORIZED", "Sign in to view findings.");
       return;

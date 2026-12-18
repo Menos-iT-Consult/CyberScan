@@ -43,6 +43,16 @@ export default function Home() {
         <h2 className="text-center text-3xl font-semibold">Billing is not available yet</h2>
         <p className="mx-auto mt-4 max-w-xl text-center text-sm leading-6 text-gray-500">Subscriptions, credit balances, and payment processing are not connected. No plans or prices are currently offered.</p>
       </section>
+
+      <footer className="border-t border-line bg-panel px-4 py-6 sm:px-6">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 text-xs text-gray-500">
+          <span>CyberScan · Authorized use only</span>
+          <nav aria-label="Legal links" className="flex items-center gap-4">
+            <a href="/terms" className="hover:text-gray-100">Terms of Use</a>
+            <a href="/privacy" className="hover:text-gray-100">Privacy Policy</a>
+          </nav>
+        </div>
+      </footer>
     </main>
   );
 }

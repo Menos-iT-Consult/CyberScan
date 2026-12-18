@@ -87,7 +87,10 @@ export default function LoginPage() {
             {mode === "sign-in" ? "Create an account" : "Sign in"}
           </button>
         </p>
-        {mode === "sign-up" && <p className="mt-4 text-center text-xs text-gray-600">Email verification is required for password sign-up. Social sign-in providers must be configured by the administrator.</p>}
+        {mode === "sign-up" && <>
+          <p className="mt-4 text-center text-xs text-gray-600">Email verification is required for password sign-up. Social sign-in providers must be configured by the administrator.</p>
+          <p className="mt-3 text-center text-xs text-gray-600">Please review the <a href="/terms" className="text-gray-300 underline underline-offset-2 hover:text-amber">Terms of Use</a> and <a href="/privacy" className="text-gray-300 underline underline-offset-2 hover:text-amber">Privacy Policy</a> before creating an account.</p>
+        </>}
       </section>
     </main>
   );

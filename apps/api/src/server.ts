@@ -2,11 +2,13 @@ import Fastify from "fastify";
 import swagger from "@fastify/swagger";
 import { loadRuntimeConfig } from "@cyberscan/core/config";
 import { isMalwareScannerReady } from "@cyberscan/core/security/malwareScanner";
+import { API_KEY_PREFIX } from "./api-keys.js";
+import { API_KEY_SCOPES } from "@cyberscan/shared";
 
 const apiDescription = [
   "Authenticated APIs for authorized, scope-limited reconnaissance and malware screening.",
   "### Authentication",
-  "Sign in to the CyberScan web app first. Requests use the same-origin Better Auth session cookie; API keys are not enabled. The interactive reference runs on the same origin so the browser session is reused.",
+  `Use a CyberScan session cookie or create a scoped API key from Settings. Send API keys as \`Authorization: Bearer ${API_KEY_PREFIX}<secret>\`; the full secret is shown only once. Supported scopes are ${API_KEY_SCOPES.map((scope) => `\`${scope}\``).join(", ")}. API keys may list projects, launch scans, and read scans/reports; project changes and credential management remain session-only.`,
   "### Authorization and safety",
   "Create a project with explicit allow rules before launching a scan. Targets are checked against project scope and public-address safeguards. Each launch requires an explicit authorization confirmation. Active mode is default-deny and additionally requires the server flag, fresh DNS TXT verification, project opt-in, and an explicitly registered runner.",
   "### Scan credits",
@@ -21,8 +23,9 @@ const apiDescription = [
   "### Live log events",
   "The scan stream emits `log` events with a JSON payload containing `id`, `sequence`, `timestamp`, `level`, `stage`, `message`, and optional `metadata`. Persisted events are replayed when a client reconnects.",
   "### Request examples",
-  "Replace the project ID and session-cookie placeholder with values from your own account. Do not share or commit session cookies.",
+  "Replace identifiers and credentials with values from your own account. Never share or commit session cookies or API keys.",
   "```bash\ncurl -X POST 'https://your-cyberscan.example/api/v1/scans' \\\n  -H 'Content-Type: application/json' \\\n  -H 'Cookie: better-auth.session_token=<SESSION_COOKIE>' \\\n  -H 'Idempotency-Key: <UNIQUE_KEY>' \\\n  --data '{\"projectId\":\"<PROJECT_UUID>\",\"target\":\"example.com\",\"type\":\"DNS\",\"authorization\":{\"authorized\":true,\"acceptedTermsAt\":\"2026-12-18T12:00:00.000Z\"}}'\n```",
+  "```bash\ncurl 'https://your-cyberscan.example/api/v1/projects' \\\n  -H 'Authorization: Bearer cyb_live_<API_KEY>'\n```",
   "```typescript\nconst response = await fetch('/api/v1/scans', {\n  method: 'POST',\n  credentials: 'same-origin',\n  headers: {\n    'Content-Type': 'application/json',\n    'Idempotency-Key': crypto.randomUUID(),\n  },\n  body: JSON.stringify({\n    projectId: '<PROJECT_UUID>',\n    target: 'example.com',\n    type: 'DNS',\n    authorization: { authorized: true, acceptedTermsAt: new Date().toISOString() },\n  }),\n});\nconst scan = await response.json();\n```",
   "```python\nimport requests\n\nsession = requests.Session()\nsession.cookies.set('better-auth.session_token', '<SESSION_COOKIE>')\nresponse = session.post(\n    'https://your-cyberscan.example/api/v1/scans',\n    headers={'Idempotency-Key': '<UNIQUE_KEY>'},\n    json={\n        'projectId': '<PROJECT_UUID>',\n        'target': 'example.com',\n        'type': 'DNS',\n        'authorization': {'authorized': True, 'acceptedTermsAt': '2026-12-18T12:00:00.000Z'},\n    },\n)\nprint(response.status_code, response.json())\n```",
   "### Report shape",
@@ -43,6 +46,7 @@ await fastify.register(swagger, {
     },
     servers: [{ url: "/api", description: "Same-origin application API" }],
     tags: [
+      { name: "Authentication", description: "Session authentication and scoped API-key lifecycle." },
       { name: "Projects", description: "Project ownership and in-scope asset rules." },
       { name: "Authorization", description: "DNS ownership verification and active-scan policy gates." },
       { name: "Scans", description: "Create, list, and stream authorized scan jobs." },
@@ -56,7 +60,13 @@ await fastify.register(swagger, {
           type: "apiKey",
           in: "cookie",
           name: "better-auth.session_token",
-          description: "Sign in through the web application. API keys are not enabled.",
+          description: "Session cookie for interactive use in the web application.",
+        },
+        bearerAuth: {
+          type: "http",
+          scheme: "bearer",
+          bearerFormat: "cyb_live_...",
+          description: "Scoped API key created from Settings. The secret is returned only once.",
         },
       },
     },
@@ -72,6 +82,7 @@ const openApi = {
   },
   servers: [{ url: "/api", description: "Same-origin application API" }],
   tags: [
+    { name: "Authentication", description: "Session authentication and scoped API-key lifecycle." },
     { name: "Projects", description: "Project ownership and in-scope asset rules." },
     { name: "Authorization", description: "DNS ownership verification and active-scan policy gates." },
     { name: "Scans", description: "Create, list, and stream authorized scan jobs." },
@@ -85,7 +96,13 @@ const openApi = {
         type: "apiKey",
         in: "cookie",
         name: "better-auth.session_token",
-        description: "Sign in through the web application. API keys are not enabled.",
+        description: "Session cookie for interactive use in the web application.",
+      },
+      bearerAuth: {
+        type: "http",
+        scheme: "bearer",
+        bearerFormat: "cyb_live_...",
+        description: "Scoped API key created from Settings. The secret is returned only once.",
       },
     },
     schemas: {
@@ -231,14 +248,77 @@ const openApi = {
           message: { type: "string" },
         },
       },
+      ApiKeyCreate: {
+        type: "object",
+        required: ["name", "scopes"],
+        properties: {
+          name: { type: "string", minLength: 2, maxLength: 80 },
+          scopes: { type: "array", minItems: 1, items: { type: "string", enum: API_KEY_SCOPES } },
+        },
+      },
+      ApiKey: {
+        type: "object",
+        properties: {
+          id: { type: "string", format: "uuid" },
+          name: { type: "string" },
+          keyPrefix: { type: "string" },
+          scopes: { type: "array", items: { type: "string", enum: API_KEY_SCOPES } },
+          lastUsedAt: { type: ["string", "null"], format: "date-time" },
+          revokedAt: { type: ["string", "null"], format: "date-time" },
+          createdAt: { type: "string", format: "date-time" },
+        },
+      },
+      CreatedApiKey: {
+        allOf: [
+          { $ref: "#/components/schemas/ApiKey" },
+          { type: "object", required: ["secret"], properties: { secret: { type: "string", example: "cyb_live_<one-time-secret>" } } },
+        ],
+      },
     },
   },
   paths: {
+    "/v1/api-keys": {
+      get: {
+        tags: ["Authentication"],
+        summary: "List your API keys",
+        description: "Session-only. Returns key names, prefixes, scopes, last-used times, and revocation state; the secret is never returned.",
+        security: [{ sessionCookie: [] }],
+        responses: {
+          "200": { description: "API key metadata", content: { "application/json": { schema: { type: "object", properties: { data: { type: "array", items: { $ref: "#/components/schemas/ApiKey" } } } } } } },
+          "401": { description: "Session authentication required" },
+        },
+      },
+      post: {
+        tags: ["Authentication"],
+        summary: "Create a scoped API key",
+        description: "Session-only and same-origin. The `cyb_live_` secret is returned once; only its SHA-256 hash is stored. Up to 10 active keys per user.",
+        security: [{ sessionCookie: [] }],
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: { $ref: "#/components/schemas/ApiKeyCreate" }, example: { name: "CI integration", scopes: ["scope:read", "scans:write", "reports:read"] } } },
+        },
+        responses: {
+          "201": { description: "Created key and one-time secret", content: { "application/json": { schema: { $ref: "#/components/schemas/CreatedApiKey" } } } },
+          "409": { description: "Active API key limit reached" },
+          "422": { description: "Invalid name or scopes" },
+        },
+      },
+    },
+    "/v1/api-keys/{id}": {
+      delete: {
+        tags: ["Authentication"],
+        summary: "Revoke an API key",
+        description: "Session-only, same-origin, and irreversible. Revoked keys are rejected immediately.",
+        security: [{ sessionCookie: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+        responses: { "200": { description: "Key revoked" }, "404": { description: "Active API key not found" } },
+      },
+    },
     "/v1/projects": {
       get: {
         tags: ["Projects"],
         summary: "List projects owned by the authenticated user",
-        security: [{ sessionCookie: [] }],
+        security: [{ sessionCookie: [] }, { bearerAuth: [] }],
         responses: {
           "200": { description: "Owned projects", content: { "application/json": { schema: { type: "object", properties: { data: { type: "array", items: { $ref: "#/components/schemas/Project" } } } } } } },
           "401": { description: "Authentication required" },
@@ -328,7 +408,7 @@ const openApi = {
       get: {
         tags: ["Authorization"],
         summary: "Read active-scan project gate status",
-        security: [{ sessionCookie: [] }],
+        security: [{ sessionCookie: [] }, { bearerAuth: [] }],
         parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
         responses: {
           "200": {
@@ -382,8 +462,8 @@ const openApi = {
       post: {
         tags: ["Scans"],
         summary: "Scan an uploaded file for malware",
-        description: "Requires an authenticated session, same-origin request, explicit authorization headers, a project ID, and an Idempotency-Key. The raw octet-stream upload is limited to 4 MiB, streamed to a private temporary directory, scanned before any further use, and deleted after scanning. Costs 1 credit. The endpoint fails closed when ClamAV is disabled or unavailable.",
-        security: [{ sessionCookie: [] }],
+        description: "Requires a session or an API key with scans:write, explicit authorization headers, a project ID, and an Idempotency-Key. The raw octet-stream upload is limited to 4 MiB, streamed to a private temporary directory, scanned before any further use, and deleted after scanning. Costs 1 credit. The endpoint fails closed when ClamAV is disabled or unavailable.",
+        security: [{ sessionCookie: [] }, { bearerAuth: [] }],
         parameters: [
           { name: "X-Project-Id", in: "header", required: true, schema: { type: "string", format: "uuid" } },
           { name: "Idempotency-Key", in: "header", required: true, schema: { type: "string", minLength: 1, maxLength: 128 } },
@@ -423,7 +503,7 @@ const openApi = {
       get: {
         tags: ["Scans"],
         summary: "List scans owned by the authenticated user",
-        security: [{ sessionCookie: [] }],
+        security: [{ sessionCookie: [] }, { bearerAuth: [] }],
         responses: {
           "200": { description: "Persisted scans", content: { "application/json": { schema: { type: "object", properties: { data: { type: "array", items: { $ref: "#/components/schemas/ScanResource" } } } } } } },
           "401": { description: "Authentication required" },
@@ -433,7 +513,7 @@ const openApi = {
         tags: ["Scans"],
         summary: "Queue an authorized scan",
         description: "Runs DNS (1 credit), email security (1), RDAP/ASN (1), TLS/HTTP headers (2), or archived URL lookup (2). Requires project scope membership, public-address validation, explicit authorization, and an Idempotency-Key. The job is asynchronous and returns 202. Active mode remains default-deny unless the server flag, project opt-in, recent DNS TXT verification, scope/SSRF checks, and a matching registered active runner all pass; denials occur before the credit hold.",
-        security: [{ sessionCookie: [] }],
+        security: [{ sessionCookie: [] }, { bearerAuth: [] }],
         parameters: [{
           name: "Idempotency-Key",
           in: "header",
@@ -483,7 +563,7 @@ const openApi = {
       get: {
         tags: ["Scans"],
         summary: "Get scan status",
-        security: [{ sessionCookie: [] }],
+        security: [{ sessionCookie: [] }, { bearerAuth: [] }],
         parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
         responses: {
           "200": { description: "Scan status and summary", content: { "application/json": { schema: { $ref: "#/components/schemas/ScanResource" } } } },
@@ -495,7 +575,7 @@ const openApi = {
       get: {
         tags: ["Reports"],
         summary: "Get persisted scan logs",
-        security: [{ sessionCookie: [] }],
+        security: [{ sessionCookie: [] }, { bearerAuth: [] }],
         parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
         responses: {
           "200": {
@@ -510,7 +590,7 @@ const openApi = {
         tags: ["Reports"],
         summary: "Stream scan logs over Server-Sent Events",
         description: "Events are persisted and replayed; reconnects honor Last-Event-ID. Event names are log and complete.",
-        security: [{ sessionCookie: [] }],
+        security: [{ sessionCookie: [] }, { bearerAuth: [] }],
         parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
         responses: {
           "200": {
@@ -525,7 +605,7 @@ const openApi = {
         tags: ["Reports"],
         summary: "Read a scan report",
         description: "Use ?format=markdown to download a Markdown report; otherwise returns JSON.",
-        security: [{ sessionCookie: [] }],
+        security: [{ sessionCookie: [] }, { bearerAuth: [] }],
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } },
           { name: "format", in: "query", required: false, schema: { type: "string", enum: ["json", "markdown"], default: "json" } },
@@ -546,7 +626,7 @@ const openApi = {
       get: {
         tags: ["Reports"],
         summary: "List findings across owned projects",
-        security: [{ sessionCookie: [] }],
+        security: [{ sessionCookie: [] }, { bearerAuth: [] }],
         responses: { "200": { description: "Persisted findings" } },
       },
     },
@@ -554,7 +634,7 @@ const openApi = {
       get: {
         tags: ["Credits"],
         summary: "Read the current credit balance and ledger",
-        security: [{ sessionCookie: [] }],
+        security: [{ sessionCookie: [] }, { bearerAuth: [] }],
         responses: { "200": { description: "Current balance and recent ledger entries" } },
       },
     },
