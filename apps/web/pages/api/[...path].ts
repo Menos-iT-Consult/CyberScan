@@ -335,7 +335,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const proposedScanId = randomUUID();
     try {
       const reservation = await prisma.$transaction(async (transaction) => {
-        await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${session.user.id}))`;
+        await transaction.$queryRaw<Array<{ locked: boolean }>>`
+          SELECT pg_advisory_xact_lock(hashtext(${session.user.id})) IS NULL AS locked
+        `;
         const existingHold = await transaction.creditLedger.findUnique({
           where: { idempotencyKey: holdIdempotencyKey },
         });
