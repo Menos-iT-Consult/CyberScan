@@ -22,12 +22,23 @@ enum ScanStatus {
   CANCELLED
 }
 
+enum ScanMode {
+  PASSIVE
+  ACTIVE
+}
+
+enum DnsVerificationMethod {
+  none
+  txt_record
+}
+
 enum ScanType {
   DNS
   TLS_HEADERS
   EMAIL_SECURITY
   RDAP_ASN
   ARCHIVE_URLS
+  FILE_SCAN
   SUBDOMAIN_FINGERPRINT
   DEEP
 }
@@ -42,6 +53,7 @@ model User {
   subscriptions   Subscription[]
   apiKeys         ApiKey[]
   auditLogs       AuditLog[]
+  activeScanEnabledProjects Project[] @relation("ActiveScanEnabler")
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
   sessions        Session[]
@@ -101,6 +113,12 @@ model Project {
   name          String
   verifiedAt    DateTime?
   verificationToken String?
+  dnsVerifiedAt DateTime? @map("dns_verified_at")
+  dnsVerificationMethod DnsVerificationMethod @default(none) @map("dns_verification_method")
+  activeScanEnabled Boolean @default(false) @map("active_scan_enabled")
+  activeScanEnabledAt DateTime? @map("active_scan_enabled_at")
+  activeScanEnabledBy String? @map("active_scan_enabled_by")
+  activeScanEnabledByUser User? @relation("ActiveScanEnabler", fields: [activeScanEnabledBy], references: [id], onDelete: SetNull)
   scopes        ScopeRule[]
   scans         Scan[]
   createdAt     DateTime     @default(now())
@@ -127,6 +145,7 @@ model Scan {
   project       Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
   target        String
   type          ScanType
+  mode          ScanMode     @default(PASSIVE)
   status        ScanStatus   @default(QUEUED)
   authorizedAt  DateTime
   holdId        String?

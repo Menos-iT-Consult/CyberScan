@@ -2,15 +2,18 @@
 
 import Link from "next/link";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { Activity, CircleDollarSign, ExternalLink, LoaderCircle, Radar } from "lucide-react";
+import { Activity, CircleDollarSign, ExternalLink, LoaderCircle, LockKeyhole, Radar } from "lucide-react";
 
 type Project = { id: string; name: string };
+type GateStatus = {
+  gates: { serverEnabled: boolean; dnsVerified: boolean; dnsVerificationFresh: boolean; projectOptIn: boolean; runnerRegistered: boolean };
+};
 type Scan = {
   id: string;
   projectId: string;
   project: { name: string };
   target: string;
-  type: "DNS" | "TLS_HEADERS" | "EMAIL_SECURITY" | "RDAP_ASN" | "ARCHIVE_URLS";
+  type: "DNS" | "TLS_HEADERS" | "EMAIL_SECURITY" | "RDAP_ASN" | "ARCHIVE_URLS" | "FILE_SCAN";
   status: string;
   createdAt: string;
   report: { executiveSummary: string } | null;
@@ -31,6 +34,7 @@ function getScanLabel(type: Scan["type"]) {
     case "EMAIL_SECURITY": return "Email security · 1 credit";
     case "RDAP_ASN": return "RDAP / ASN · 1 credit";
     case "ARCHIVE_URLS": return "Archive URLs · 2 credits";
+    case "FILE_SCAN": return "Malware screening · 1 credit";
   }
 }
 
@@ -44,6 +48,8 @@ export default function ScansPage() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [gateStatus, setGateStatus] = useState<GateStatus | null>(null);
+  const [gateStatusError, setGateStatusError] = useState("");
   const idempotencyKey = useRef<string | null>(null);
 
   const refresh = useCallback(async () => {
@@ -70,6 +76,26 @@ export default function ScansPage() {
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  useEffect(() => {
+    if (!projectId) {
+      setGateStatus(null);
+      return;
+    }
+    let active = true;
+    setGateStatus(null);
+    setGateStatusError("");
+    void fetch(`/api/v1/projects/${projectId}/active-scan`)
+      .then(async (response) => {
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.message ?? "Could not read active-scan gate status.");
+        if (active) setGateStatus(payload as GateStatus);
+      })
+      .catch((reason: unknown) => {
+        if (active) setGateStatusError(reason instanceof Error ? reason.message : "Could not read active-scan gate status.");
+      });
+    return () => { active = false; };
+  }, [projectId]);
 
   async function launchScan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -111,6 +137,19 @@ export default function ScansPage() {
         <div><h1 className="text-lg font-semibold">Passive scans</h1><p className="text-xs text-gray-500">Authorized DNS, email, RDAP/ASN, TLS/header, and archive checks, with persisted logs and reports.</p></div>
         <span className="rounded-full border border-line px-3 py-1.5 text-xs text-gray-400">Active scanners disabled</span>
       </header>
+
+      <section aria-label="Active scan gate status" className="mb-6 rounded-lg border border-line bg-panel p-4">
+        <div className="mb-3 flex items-center gap-2 text-sm font-medium text-gray-300"><LockKeyhole size={15}/>Active scan gate status</div>
+        <p className="mb-3 text-xs text-gray-500">Active checks are default-deny and are not available unless every server, project, DNS, scope, SSRF, and runner gate passes. Passive checks remain available independently.</p>
+        {gateStatusError ? <p role="status" className="text-xs text-rose-400">{gateStatusError}</p> : !gateStatus ? <p className="text-xs text-gray-500">Checking selected project…</p> : <div className="flex flex-wrap gap-2">
+          {!gateStatus.gates.serverEnabled && <span className="rounded-full border border-amber/30 px-2.5 py-1 text-xs text-amber">Server Flag disabled</span>}
+          {!gateStatus.gates.dnsVerified && <span className="rounded-full border border-amber/30 px-2.5 py-1 text-xs text-amber">DNS TXT verification required</span>}
+          {gateStatus.gates.dnsVerified && !gateStatus.gates.dnsVerificationFresh && <span className="rounded-full border border-amber/30 px-2.5 py-1 text-xs text-amber">DNS verification expired</span>}
+          {!gateStatus.gates.projectOptIn && <span className="rounded-full border border-amber/30 px-2.5 py-1 text-xs text-amber">Project Opt-In required</span>}
+          {!gateStatus.gates.runnerRegistered && <span className="rounded-full border border-amber/30 px-2.5 py-1 text-xs text-amber">No active runner registered</span>}
+          {gateStatus.gates.serverEnabled && gateStatus.gates.dnsVerified && gateStatus.gates.dnsVerificationFresh && gateStatus.gates.projectOptIn && gateStatus.gates.runnerRegistered && <span className="rounded-full border border-emerald/30 px-2.5 py-1 text-xs text-emerald">Active scan gates ready</span>}
+        </div>}
+      </section>
 
       <form onSubmit={launchScan} className="mb-6 rounded-lg border border-line bg-panel p-5">
         <div className="mb-4 grid gap-4 md:grid-cols-[1fr_1fr_1fr_auto] md:items-end">

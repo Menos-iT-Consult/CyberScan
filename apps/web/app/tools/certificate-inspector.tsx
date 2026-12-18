@@ -1,5 +1,6 @@
 "use client";
 
+import "reflect-metadata";
 import { useState } from "react";
 import { Fingerprint, ShieldCheck } from "lucide-react";
 import { SubjectAlternativeNameExtension, X509Certificate } from "@peculiar/x509";

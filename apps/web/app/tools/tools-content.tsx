@@ -11,6 +11,7 @@ import PasswordEstimator from "./password-estimator";
 import UrlInspector from "./url-inspector";
 import CertificateInspector from "./certificate-inspector";
 import PassiveLookup from "./passive-lookup";
+import FileScanner from "./file-scanner";
 
 const tools = [
   { id: "jwt", label: "JWT Inspector", icon: LockKeyhole },
@@ -82,6 +83,8 @@ export default function ToolsContent() {
         </div>
         <PassiveLookup />
       </section>
+
+      <FileScanner />
     </div>
   );
 }

@@ -3,23 +3,26 @@ import type { Redis } from "ioredis";
 import { createHash, randomUUID } from "node:crypto";
 import { createRedisConnection } from "./redis.js";
 
-const QUEUE_NAME = "cyberscan-recon";
 const RATE_WINDOW_MS = 60_000;
 const RATE_LIMIT = 5;
 const TARGET_WINDOW_MS = 30_000;
 const TARGET_RATE_LIMIT = 1;
 
 let connection: Redis | undefined;
-let queue: Queue | undefined;
-
 function getRedisConnection() {
   connection ??= createRedisConnection();
   return connection;
 }
 
-export function getScanQueue() {
-  queue ??= new Queue(QUEUE_NAME, { connection: getRedisConnection() });
-  return queue;
+const queues = new Map<"passive" | "active", Queue>();
+
+export function getScanQueue(mode: "passive" | "active" = "passive") {
+  let selectedQueue = queues.get(mode);
+  if (!selectedQueue) {
+    selectedQueue = new Queue(`scans:${mode}`, { connection: getRedisConnection() });
+    queues.set(mode, selectedQueue);
+  }
+  return selectedQueue;
 }
 
 export async function subscribeToScanLogs(scanId: string): Promise<Redis> {
@@ -30,6 +33,30 @@ export async function subscribeToScanLogs(scanId: string): Promise<Redis> {
   });
   await subscriber.subscribe(`scan:${scanId}:logs`);
   return subscriber;
+}
+
+export async function publishScanLog(scanId: string, log: {
+  id: string;
+  sequence: number;
+  timestamp: Date;
+  level: string;
+  stage: string;
+  message: string;
+  metadata: unknown;
+}): Promise<void> {
+  try {
+    await getRedisConnection().publish(`scan:${scanId}:logs`, JSON.stringify({
+      id: log.id,
+      sequence: log.sequence,
+      timestamp: log.timestamp.toISOString(),
+      level: log.level,
+      stage: log.stage,
+      message: log.message,
+      ...(log.metadata ? { metadata: log.metadata } : {}),
+    }));
+  } catch (error) {
+    console.error("Could not publish scan log event", error);
+  }
 }
 
 export async function consumeScanLaunchLimit(userId: string, target: string): Promise<{ allowed: boolean; remaining: number }> {

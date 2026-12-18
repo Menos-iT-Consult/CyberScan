@@ -1,5 +1,7 @@
 import Fastify from "fastify";
 import swagger from "@fastify/swagger";
+import { loadRuntimeConfig } from "@cyberscan/core/config";
+import { isMalwareScannerReady } from "@cyberscan/core/security/malwareScanner";
 
 export const fastify = Fastify({ logger: true });
 
@@ -50,6 +52,12 @@ const openApi = {
           projectId: { type: "string", format: "uuid" },
           target: { type: "string", example: "example.com" },
           type: { type: "string", enum: ["DNS", "TLS_HEADERS", "EMAIL_SECURITY", "RDAP_ASN", "ARCHIVE_URLS"] },
+          mode: {
+            type: "string",
+            enum: ["PASSIVE", "ACTIVE"],
+            default: "PASSIVE",
+            description: "ACTIVE is default-deny and only available when the server flag, project opt-in, fresh DNS verification, scope/SSRF checks, and an explicitly registered runner all permit it.",
+          },
           options: {
             type: "object",
             additionalProperties: false,
@@ -78,6 +86,7 @@ const openApi = {
         type: "object",
         properties: {
           error: { type: "string" },
+          code: { type: "string" },
           message: { type: "string" },
         },
       },
@@ -123,6 +132,87 @@ const openApi = {
         },
       },
     },
+    "/v1/projects/{id}/verify-dns": {
+      post: {
+        summary: "Verify project DNS TXT ownership",
+        description: "Equivalent to verify-domain. Checks the generated TXT record and records the verification timestamp and method.",
+        security: [{ sessionCookie: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+        responses: {
+          "200": { description: "Domain verified" },
+          "401": { description: "Authentication required" },
+          "409": { description: "TXT challenge missing or not yet visible" },
+          "503": { description: "DNS verification service unavailable" },
+        },
+      },
+    },
+    "/v1/projects/{id}/active-scan": {
+      get: {
+        summary: "Read active-scan project gate status",
+        security: [{ sessionCookie: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+        responses: {
+          "200": {
+            description: "Current opt-in state and gate readiness",
+            content: { "application/json": { schema: {
+              type: "object",
+              properties: {
+                activeScanEnabled: { type: "boolean" },
+                activeScanEnabledAt: { type: ["string", "null"], format: "date-time" },
+                gates: {
+                  type: "object",
+                  properties: {
+                    serverEnabled: { type: "boolean" },
+                    dnsVerified: { type: "boolean" },
+                    dnsVerificationFresh: { type: "boolean" },
+                    projectOptIn: { type: "boolean" },
+                    runnerRegistered: { type: "boolean" },
+                  },
+                },
+              },
+            } } },
+          },
+          "404": { description: "Project not found" },
+        },
+      },
+      patch: {
+        summary: "Enable or disable active scans for a project",
+        description: "Requires project ownership and explicit confirmation. Active runs additionally require the global server flag, in-scope public target, recent DNS verification, and an available registered runner.",
+        security: [{ sessionCookie: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }],
+        responses: {
+          "200": { description: "Project active-scan opt-in updated; activeScanEnabled is now set" },
+          "403": { description: "Authorization gate denied; response includes a structured denial code" },
+          "404": { description: "Project not found" },
+        },
+      },
+    },
+    "/v1/scans/upload": {
+      post: {
+        summary: "Scan an uploaded file for malware",
+        description: "Requires an authenticated session, same-origin request, explicit authorization headers, a project ID, and an Idempotency-Key. The raw octet-stream upload is limited to 4 MiB, streamed to a private temporary directory, scanned before any further use, and deleted after scanning. Costs 1 credit. The endpoint fails closed when ClamAV is disabled or unavailable.",
+        security: [{ sessionCookie: [] }],
+        parameters: [
+          { name: "X-Project-Id", in: "header", required: true, schema: { type: "string", format: "uuid" } },
+          { name: "Idempotency-Key", in: "header", required: true, schema: { type: "string", minLength: 1, maxLength: 128 } },
+          { name: "X-Authorization-Confirmed", in: "header", required: true, schema: { type: "string", const: "true" } },
+          { name: "X-Authorization-Accepted-At", in: "header", required: true, schema: { type: "string", format: "date-time" } },
+          { name: "X-File-Name", in: "header", required: false, schema: { type: "string", maxLength: 255 } },
+        ],
+        requestBody: {
+          required: true,
+          content: { "application/octet-stream": { schema: { type: "string", format: "binary" } } },
+        },
+        responses: {
+          "200": { description: "Clean verdict; response includes scan job ID and SHA-256" },
+          "401": { description: "Authentication required" },
+          "402": { description: "Insufficient credits" },
+          "422": { description: "MALWARE_DETECTED, EMPTY_UPLOAD, or authorization validation error" },
+          "413": { description: "Upload exceeds 4 MiB" },
+          "503": { description: "UPLOAD_SCANNING_DISABLED or malware scanner unavailable; no unscanned file is accepted" },
+        },
+      },
+    },
     "/v1/scans": {
       get: {
         summary: "List scans owned by the authenticated user",
@@ -131,7 +221,7 @@ const openApi = {
       },
       post: {
         summary: "Queue an in-scope passive scan",
-        description: "Costs: DNS 1, EMAIL_SECURITY 1, RDAP_ASN 1, TLS_HEADERS 2, ARCHIVE_URLS 2 credits. Scope and public-address checks run before a credit hold. Launches are limited to 5 per user per minute and 1 per target every 30 seconds. Email and archive tools require a domain; RDAP/ASN accepts a domain or public IP.",
+        description: "Costs: DNS 1, EMAIL_SECURITY 1, RDAP_ASN 1, TLS_HEADERS 2, ARCHIVE_URLS 2 credits. Active mode is denied unless global server policy, scope/SSRF, project opt-in, fresh DNS TXT verification, and a registered active runner all pass. Scope and policy checks run before a credit hold.",
         security: [{ sessionCookie: [] }],
         parameters: [{
           name: "Idempotency-Key",
@@ -153,9 +243,16 @@ const openApi = {
         responses: {
           "202": { description: "Durably queued scan", content: { "application/json": { schema: { $ref: "#/components/schemas/ScanAccepted" } } } },
           "402": { description: "Insufficient credits", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
-          "403": { description: "Target is outside scope or resolves to a blocked address" },
+          "403": { description: "Target is outside scope or active scan policy denied; includes denial code GLOBAL_DISABLED, OUT_OF_SCOPE, OPT_IN_REQUIRED, DNS_UNVERIFIED, or DNS_VERIFICATION_EXPIRED" },
           "422": { description: "Invalid or disabled scan type, unsupported target, or invalid options" },
           "429": { description: "Scan launch rate limit exceeded" },
+        },
+      },
+      "/health": {
+        get: {
+          summary: "Check API and malware scanner readiness",
+          description: "Reports ClamAV enabled/ready state. Returns 503 when ClamAV is configured as enabled but cannot provide a readiness response.",
+          responses: { "200": { description: "API ready" }, "503": { description: "ClamAV unavailable or server configuration invalid" } },
         },
       },
     },
@@ -213,7 +310,23 @@ const openApi = {
   },
 };
 
-fastify.get("/health", async () => ({ ok: true, service: "cyberscan-api-docs", timestamp: new Date().toISOString() }));
+fastify.get("/health", async (_request, reply) => {
+  try {
+    const config = loadRuntimeConfig();
+    const clamavReady = await isMalwareScannerReady(config);
+    if (config.CLAMAV_ENABLED && !clamavReady) reply.code(503);
+    return {
+      ok: !config.CLAMAV_ENABLED || clamavReady,
+      service: "cyberscan-api",
+      malwareScanner: { enabled: config.CLAMAV_ENABLED, ready: clamavReady },
+      timestamp: new Date().toISOString(),
+    };
+  } catch (error) {
+    fastify.log.error({ err: error }, "Health check could not load runtime configuration");
+    reply.code(503);
+    return { ok: false, error: "SERVER_CONFIGURATION_INVALID" };
+  }
+});
 fastify.get("/openapi.json", async () => openApi);
 fastify.get("/docs", async (_request, reply) => {
   reply.type("text/html; charset=utf-8");

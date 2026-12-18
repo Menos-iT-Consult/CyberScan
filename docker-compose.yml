@@ -13,5 +13,31 @@ services:
     image: redis:7-alpine
     ports:
       - "6379:6379"
+  clamav:
+    image: clamav/clamav:1.4.3
+    user: "clamav"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      CLAMAV_NO_FRESHCLAMD: "false"
+      CLAMAV_NO_CLAMD: "false"
+    volumes:
+      - cyberscan-clamav-signatures:/var/lib/clamav
+    ports:
+      - "127.0.0.1:3310:3310"
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /run/clamav:size=16m,mode=0755
+      - /var/log/clamav:size=16m,mode=0755
+    healthcheck:
+      test: ["CMD", "clamdscan", "--ping=1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 2m
 volumes:
   cyberscan-postgres:
+  cyberscan-clamav-signatures:

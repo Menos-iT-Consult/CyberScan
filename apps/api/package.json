@@ -5,13 +5,14 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/local.ts",
-    "prebuild": "npm run build --workspace=@cyberscan/shared && npm run db:generate",
+    "prebuild": "npm run build --workspace=@cyberscan/core && npm run build --workspace=@cyberscan/shared && npm run db:generate",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/local.js",
     "worker": "node dist/worker.js",
     "worker:dev": "tsx watch src/worker.ts",
+    "pretest": "npm run build --workspace=@cyberscan/shared",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsx --test test/scope.test.ts test/redis.test.ts test/recon.test.ts test/tool-registry.test.ts test/domain-verification.test.ts",
+    "test": "tsx --test test/scope.test.ts test/redis.test.ts test/recon.test.ts test/tool-registry.test.ts test/domain-verification.test.ts test/active-scan.test.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
     "db:push": "prisma db push"
@@ -46,9 +47,14 @@
     "./domain-verification": {
       "types": "./dist/domain-verification.d.ts",
       "import": "./dist/domain-verification.js"
+    },
+    "./runners/active": {
+      "types": "./dist/runners/active/index.d.ts",
+      "import": "./dist/runners/active/index.js"
     }
   },
   "dependencies": {
+    "@cyberscan/core": "*",
     "@cyberscan/shared": "*",
     "@fastify/cors": "^10.0.2",
     "@fastify/rate-limit": "^10.2.2",

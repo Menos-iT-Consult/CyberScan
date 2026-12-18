@@ -24,10 +24,13 @@ export const scanTypeSchema = z.enum([
   "EMAIL_SECURITY",
   "RDAP_ASN",
   "ARCHIVE_URLS",
+  "FILE_SCAN",
   "SUBDOMAIN_FINGERPRINT",
   "DEEP",
 ]);
+const remoteScanTypeSchema = scanTypeSchema.exclude(["FILE_SCAN"]);
 export const scanStatusSchema = z.enum(["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"]);
+export const scanModeSchema = z.enum(["PASSIVE", "ACTIVE"]);
 export const scanLogLevelSchema = z.enum(["debug", "info", "warn", "error"]);
 
 export const scanOptionsSchema = z.object({
@@ -37,7 +40,8 @@ export const scanOptionsSchema = z.object({
 export const createScanSchema = z.object({
   projectId: z.string().uuid(),
   target: z.string().trim().min(1).max(253),
-  type: scanTypeSchema,
+  type: remoteScanTypeSchema,
+  mode: scanModeSchema.default("PASSIVE"),
   options: scanOptionsSchema.optional(),
   authorization: authorizationSchema,
 }).superRefine((scan, context) => {

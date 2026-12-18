@@ -6,8 +6,17 @@ import { createRedisConnection } from "./redis.js";
 import { buildReport } from "./report.js";
 import { getToolRunner } from "./tool-registry.js";
 import { scanOptionsSchema } from "@cyberscan/shared";
+import { loadRuntimeConfig } from "@cyberscan/core/config";
+import { ActiveScanDeniedError, assertActiveScanAuthorized } from "@cyberscan/core/policy/activeScanGate";
+import { isMalwareScannerReady } from "@cyberscan/core/security/malwareScanner";
+import { getActiveToolRunner, type ActiveToolRunner } from "./runners/active/index.js";
+import { assertPublicResolution, normalizeTarget, validateScope } from "./scope.js";
+import { getScanCost } from "./scan-cost.js";
+import type { Finding } from "@cyberscan/shared";
+import type { ReconResult } from "./report.js";
 
-const QUEUE_NAME = "cyberscan-recon";
+const PASSIVE_QUEUE_NAME = "scans:passive";
+const ACTIVE_QUEUE_NAME = "scans:active";
 const redisUrl = process.env.REDIS_URL;
 if (!redisUrl) throw new Error("REDIS_URL must be configured for the scan worker.");
 const concurrency = Number(process.env.WORKER_CONCURRENCY ?? 2);
@@ -17,7 +26,32 @@ if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 10) {
 
 const connection = createRedisConnection(redisUrl);
 const publisher = createRedisConnection(redisUrl);
-const queue = new Queue(QUEUE_NAME, { connection });
+const passiveQueue = new Queue(PASSIVE_QUEUE_NAME, { connection });
+const activeQueue = new Queue(ACTIVE_QUEUE_NAME, { connection });
+
+async function publishLog(scanId: string, log: {
+  id: string;
+  sequence: number;
+  timestamp: Date;
+  level: string;
+  stage: string;
+  message: string;
+  metadata: Prisma.JsonValue | null;
+}) {
+  try {
+    await publisher.publish(`scan:${scanId}:logs`, JSON.stringify({
+      id: log.id,
+      sequence: log.sequence,
+      timestamp: log.timestamp.toISOString(),
+      level: log.level,
+      stage: log.stage,
+      message: log.message,
+      ...(log.metadata ? { metadata: log.metadata } : {}),
+    }));
+  } catch (error) {
+    console.error("Could not publish scan log event", error);
+  }
+}
 
 async function writeLog(
   scanId: string,
@@ -35,50 +69,142 @@ async function writeLog(
       ...(metadata ? { metadata: metadata as Prisma.InputJsonValue } : {}),
     },
   });
-  try {
-    await publisher.publish(`scan:${scanId}:logs`, JSON.stringify({
-      id: log.id,
-      sequence: log.sequence,
-      timestamp: log.timestamp.toISOString(),
-      level: log.level,
-      stage: log.stage,
-      message: log.message,
-      ...(log.metadata ? { metadata: log.metadata } : {}),
-    }));
-  } catch (error) {
-    console.error("Could not publish scan log event", error);
-  }
+  await publishLog(scanId, log);
 }
 
-async function processScan(scanId: string) {
+async function processScan(scanId: string, queueMode: "PASSIVE" | "ACTIVE") {
   const scan = await prisma.scan.findUnique({
     where: { id: scanId },
     include: { project: { include: { scopes: true } } },
   });
   if (!scan || scan.status === ScanStatus.SUCCEEDED || scan.status === ScanStatus.FAILED || scan.status === ScanStatus.CANCELLED) return;
 
-  const runner = getToolRunner(scan.type);
-  if (!runner) throw new Error(`Unsupported scan type: ${scan.type}`);
-  const target = await runner.validateTarget(scan.target, scan.project.scopes);
+  if (scan.mode !== queueMode) throw new Error("Scan mode does not match its BullMQ queue.");
+  let activeRunner: ActiveToolRunner | undefined;
+  let activeScanConcurrencyLimit: number | null = null;
+  if (scan.mode === "ACTIVE") {
+    let activePolicyDenied: string | null = null;
+    try {
+      const policy = loadRuntimeConfig();
+      activeScanConcurrencyLimit = policy.ACTIVE_SCAN_MAX_CONCURRENCY_PER_PROJECT;
+      const target = normalizeTarget(scan.target);
+      const scope = target ? validateScope(target, scan.project.scopes) : { allowed: false, reason: "Stored target is invalid." };
+      let ssrfChecksPassed = false;
+      if (target && scope.allowed) {
+        await assertPublicResolution(target);
+        ssrfChecksPassed = true;
+      }
+      assertActiveScanAuthorized({
+        env: policy,
+        scopeValidation: { inScope: scope.allowed, ssrfChecksPassed },
+        project: {
+          activeScanEnabled: scan.project.activeScanEnabled,
+          dnsVerifiedAt: scan.project.dnsVerifiedAt,
+        },
+      });
+    } catch (error) {
+      activePolicyDenied = error instanceof ActiveScanDeniedError
+        ? error.reason
+        : error instanceof Error ? error.message : "ACTIVE_SCAN_POLICY_UNAVAILABLE";
+    }
+    if (activePolicyDenied) {
+      await refundFailedScan(scanId, `Active scan authorization was denied: ${activePolicyDenied}`);
+      return;
+    }
+    activeRunner = getActiveToolRunner(scan.type);
+    if (!activeRunner) {
+      await refundFailedScan(scanId, "No active scanner runner is registered.");
+      return;
+    }
+  }
 
-  const started = await prisma.scan.updateMany({
-    where: { id: scanId, status: { in: [ScanStatus.QUEUED, ScanStatus.RUNNING] } },
-    data: { status: ScanStatus.RUNNING, startedAt: scan.startedAt ?? new Date(), error: null },
+  const passiveRunner = scan.mode === "PASSIVE" ? getToolRunner(scan.type) : undefined;
+  if (scan.mode === "PASSIVE" && !passiveRunner) throw new Error(`Unsupported scan type: ${scan.type}`);
+  const target = activeRunner
+    ? await activeRunner.validateTarget(scan.target, scan.project.scopes)
+    : passiveRunner
+      ? await passiveRunner.validateTarget(scan.target, scan.project.scopes)
+      : normalizeTarget(scan.target);
+  if (!target) throw new Error("Stored scan target is invalid.");
+
+  const startResult = await prisma.$transaction(async (transaction) => {
+    if (scan.mode === "ACTIVE" && activeScanConcurrencyLimit !== null) {
+      await transaction.$queryRaw<Array<{ locked: number }>>`
+        SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtext(${scan.projectId}))
+      `;
+      const competingScans = await transaction.scan.count({
+        where: {
+          projectId: scan.projectId,
+          id: { not: scanId },
+          mode: "ACTIVE",
+          status: ScanStatus.RUNNING,
+        },
+      });
+      if (competingScans >= activeScanConcurrencyLimit) return { count: 0, concurrencyDenied: true };
+    }
+    const started = await transaction.scan.updateMany({
+      where: { id: scanId, status: { in: [ScanStatus.QUEUED, ScanStatus.RUNNING] } },
+      data: { status: ScanStatus.RUNNING, startedAt: scan.startedAt ?? new Date(), error: null },
+    });
+    return { count: started.count, concurrencyDenied: false };
   });
-  if (started.count === 0) return;
+  if (startResult.concurrencyDenied) {
+    await refundFailedScan(scanId, "ACTIVE_SCAN_CONCURRENCY_LIMIT");
+    return;
+  }
+  if (startResult.count === 0) return;
   await writeLog(scanId, "info", "scope", "Authorization scope and public-address checks passed", { target });
 
   const parsedOptions = scanOptionsSchema.safeParse(scan.options ?? {});
   if (!parsedOptions.success) throw new Error("Stored tool options are invalid.");
-  const credits = runner.estimateCredits();
-  const results = await runner.run({
-    scanId,
-    target,
-    type: runner.type,
-    options: parsedOptions.data,
-    scopes: scan.project.scopes,
-  }, (event) => writeLog(scanId, event.level, event.stage, event.message, event.metadata));
-  const findings = runner.parseOutputToFindings(scanId, target, results);
+  const credits = activeRunner?.estimateCredits() ?? passiveRunner?.estimateCredits() ?? getScanCost(scan.type);
+  if (credits === null) throw new Error(`No credit price is configured for ${scan.type}.`);
+  const emitLog = (event: { level: "info" | "warn" | "error"; stage: string; message: string; metadata?: Record<string, unknown> }) =>
+    writeLog(scanId, event.level, event.stage, event.message, event.metadata);
+  let results: ReconResult[];
+  let findings: Finding[];
+  if (activeRunner) {
+    const controller = new AbortController();
+    const timeoutMs = 5 * 60 * 1000;
+    let timeoutHandle: NodeJS.Timeout | undefined;
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timeoutHandle = setTimeout(() => {
+        controller.abort();
+        reject(new Error("Active scan timed out."));
+      }, timeoutMs);
+    });
+    try {
+      const activeRun = activeRunner.run({
+        scanId,
+        target,
+        type: activeRunner.type,
+        options: parsedOptions.data,
+        scopes: scan.project.scopes,
+      }, emitLog, { timeoutMs, maxOutputBytes: 2 * 1024 * 1024, signal: controller.signal });
+      const activeResults = await Promise.race([
+        activeRun,
+        timeoutPromise,
+      ]);
+      if (Buffer.byteLength(JSON.stringify(activeResults), "utf8") > 2 * 1024 * 1024) {
+        throw new Error("Active runner output exceeded the 2 MiB limit.");
+      }
+      results = activeResults;
+      findings = activeRunner.parseOutputToFindings(scanId, target, results);
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+    }
+  } else if (passiveRunner) {
+    results = await passiveRunner.run({
+      scanId,
+      target,
+      type: passiveRunner.type,
+      options: parsedOptions.data,
+      scopes: scan.project.scopes,
+    }, emitLog);
+    findings = passiveRunner.parseOutputToFindings(scanId, target, results);
+  } else {
+    throw new Error(`No runner is registered for scan type ${scan.type}.`);
+  }
   const report = buildReport(scanId, target, results, findings);
   const generatedAt = new Date(report.generatedAt);
 
@@ -145,7 +271,7 @@ async function processScan(scanId: string) {
         scanId,
         level: "info",
         stage: "complete",
-        message: "Passive scan and report completed successfully",
+        message: "Scan and report completed successfully",
         metadata: { findings: report.findings.length, credits },
       },
     });
@@ -154,12 +280,12 @@ async function processScan(scanId: string) {
 }
 
 async function refundFailedScan(scanId: string, reason: string) {
-  await prisma.$transaction(async (transaction) => {
+  const failureLog = await prisma.$transaction(async (transaction) => {
     const scan = await transaction.scan.findUnique({
       where: { id: scanId },
       include: { project: true },
     });
-    if (!scan || scan.status === ScanStatus.SUCCEEDED || scan.status === ScanStatus.CANCELLED) return;
+    if (!scan || scan.status === ScanStatus.SUCCEEDED || scan.status === ScanStatus.CANCELLED) return null;
     const hold = scan.holdId
       ? await transaction.creditLedger.findUnique({ where: { idempotencyKey: scan.holdId } })
       : null;
@@ -168,7 +294,7 @@ async function refundFailedScan(scanId: string, reason: string) {
       where: { id: scanId, status: { in: [ScanStatus.QUEUED, ScanStatus.RUNNING] } },
       data: { status: ScanStatus.FAILED, completedAt: new Date(), error: reason.slice(0, 1000) },
     });
-    if (failed.count === 0) return;
+    if (failed.count === 0) return null;
     const refund = await transaction.creditLedger.createMany({
       data: [{
         userId: scan.project.userId,
@@ -179,36 +305,42 @@ async function refundFailedScan(scanId: string, reason: string) {
       }],
       skipDuplicates: true,
     });
-    if (refund.count === 0) return;
-    await transaction.scanLog.create({
+    if (refund.count === 0) return null;
+    return transaction.scanLog.create({
       data: {
         scanId,
         level: "error",
         stage: "failure",
-        message: "Scan worker failed after all retries; reserved credits were refunded",
+        message: "Scan failed; reserved credits were refunded",
         metadata: { reason: reason.slice(0, 500) },
       },
     });
   });
+  if (failureLog) await publishLog(scanId, failureLog);
   console.error(`Scan ${scanId} failed after retries: ${reason}`);
 }
 
-const worker = new Worker(QUEUE_NAME, async (job) => {
-  const scanId = job.data.scanId;
-  if (typeof scanId !== "string") throw new Error("Queue job is missing its scan ID.");
-  await processScan(scanId);
-}, {
+function createWorker(queueName: string, mode: "PASSIVE" | "ACTIVE") {
+  const worker = new Worker(queueName, async (job) => {
+    const scanId = job.data.scanId;
+    if (typeof scanId !== "string") throw new Error("Queue job is missing its scan ID.");
+    await processScan(scanId, mode);
+  }, {
   connection,
   concurrency,
-});
-
-worker.on("failed", (job, error) => {
-  if (!job || job.attemptsMade < (job.opts.attempts ?? 1)) return;
-  void refundFailedScan(job.data.scanId, error.message).catch((failure) => {
-    console.error(`Could not finalize failed scan ${job.data.scanId}`, failure);
   });
-});
-worker.on("error", (error) => console.error("BullMQ worker error", error));
+  worker.on("failed", (job, error) => {
+    if (!job || job.attemptsMade < (job.opts.attempts ?? 1)) return;
+    void refundFailedScan(job.data.scanId, error.message).catch((failure) => {
+      console.error(`Could not finalize failed scan ${job.data.scanId}`, failure);
+    });
+  });
+  worker.on("error", (error) => console.error(`BullMQ ${mode.toLowerCase()} worker error`, error));
+  return worker;
+}
+
+const passiveWorker = createWorker(PASSIVE_QUEUE_NAME, "PASSIVE");
+const activeWorker = createWorker(ACTIVE_QUEUE_NAME, "ACTIVE");
 
 let reconciliationRunning = false;
 async function enqueuePersistedScans() {
@@ -217,12 +349,13 @@ async function enqueuePersistedScans() {
   try {
     const queuedScans = await prisma.scan.findMany({
       where: { status: ScanStatus.QUEUED },
-      select: { id: true },
+      select: { id: true, mode: true },
       orderBy: { createdAt: "asc" },
       take: 100,
     });
     for (const scan of queuedScans) {
-      await queue.add("scan", { scanId: scan.id }, {
+      const targetQueue = scan.mode === "ACTIVE" ? activeQueue : passiveQueue;
+      await targetQueue.add("scan", { scanId: scan.id }, {
         jobId: scan.id,
         attempts: 3,
         backoff: { type: "exponential", delay: 2000 },
@@ -235,11 +368,12 @@ async function enqueuePersistedScans() {
         status: ScanStatus.RUNNING,
         updatedAt: { lt: new Date(Date.now() - 120_000) },
       },
-      select: { id: true },
+      select: { id: true, mode: true },
       take: 100,
     });
     for (const scan of staleScans) {
-      const job = await queue.getJob(scan.id);
+      const targetQueue = scan.mode === "ACTIVE" ? activeQueue : passiveQueue;
+      const job = await targetQueue.getJob(scan.id);
       const state = job ? await job.getState() : null;
       if (state === "active" || state === "waiting" || state === "delayed" || state === "waiting-children") continue;
       await refundFailedScan(scan.id, "Worker stopped before completing the scan.");
@@ -251,9 +385,29 @@ async function enqueuePersistedScans() {
   }
 }
 
-const healthServer = createServer((request, response) => {
-  response.statusCode = request.url === "/health" ? 200 : 404;
-  response.end(request.url === "/health" ? "ok" : "not found");
+const healthServer = createServer(async (request, response) => {
+  if (request.url !== "/health") {
+    response.statusCode = 404;
+    response.end("not found");
+    return;
+  }
+  try {
+    const config = loadRuntimeConfig();
+    const clamavReady = await isMalwareScannerReady(config);
+    response.statusCode = config.CLAMAV_ENABLED && !clamavReady ? 503 : 200;
+    response.setHeader("Content-Type", "application/json; charset=utf-8");
+    response.end(JSON.stringify({
+      ok: !config.CLAMAV_ENABLED || clamavReady,
+      service: "cyberscan-worker",
+      malwareScanner: { enabled: config.CLAMAV_ENABLED, ready: clamavReady },
+      timestamp: new Date().toISOString(),
+    }));
+  } catch (error) {
+    console.error("Could not evaluate worker readiness", error);
+    response.statusCode = 503;
+    response.setHeader("Content-Type", "application/json; charset=utf-8");
+    response.end(JSON.stringify({ ok: false, error: "SERVER_CONFIGURATION_INVALID" }));
+  }
 });
 healthServer.listen(Number(process.env.PORT ?? 8790), "0.0.0.0");
 void enqueuePersistedScans();
@@ -262,8 +416,8 @@ reconciliationTimer.unref();
 
 async function shutdown() {
   clearInterval(reconciliationTimer);
-  await worker.close();
-  await queue.close();
+  await Promise.all([passiveWorker.close(), activeWorker.close()]);
+  await Promise.all([passiveQueue.close(), activeQueue.close()]);
   await Promise.all([connection.quit(), publisher.quit()]);
   await prisma.$disconnect();
   healthServer.close();

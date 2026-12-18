@@ -1,10 +1,18 @@
 "use client";
 
 import { type FormEvent, useCallback, useEffect, useState } from "react";
-import { Globe2, Plus, ShieldCheck } from "lucide-react";
+import { Globe2, LockKeyhole, Plus, ShieldCheck } from "lucide-react";
 
 type Scope = { id: string; type: string; value: string; enabled: boolean };
-type Project = { id: string; name: string; verifiedAt: string | null; scopes: Scope[] };
+type Project = {
+  id: string;
+  name: string;
+  verifiedAt: string | null;
+  scopes: Scope[];
+  activeScanEnabled?: boolean;
+  gates?: { serverEnabled: boolean; dnsVerified: boolean; dnsVerificationFresh: boolean; projectOptIn: boolean; runnerRegistered: boolean };
+  gateError?: string;
+};
 type VerificationChallenge = { domain: string; recordName: string; recordValue: string };
 
 export default function ProjectsManager() {
@@ -25,7 +33,18 @@ export default function ProjectsManager() {
       const response = await fetch("/api/v1/projects");
       if (!response.ok) throw new Error(response.status === 401 ? "Your session expired. Sign in again." : "Could not load projects.");
       const data = await response.json();
-      setProjects(data.data as Project[]);
+      const projectList = data.data as Project[];
+      const projectsWithGates = await Promise.all(projectList.map(async (project) => {
+        try {
+          const gateResponse = await fetch(`/api/v1/projects/${project.id}/active-scan`);
+          const gateData = await gateResponse.json();
+          if (!gateResponse.ok) throw new Error(gateData.message ?? "Gate status unavailable.");
+          return { ...project, activeScanEnabled: gateData.activeScanEnabled as boolean, gates: gateData.gates as Project["gates"] };
+        } catch (reason) {
+          return { ...project, gateError: reason instanceof Error ? reason.message : "Gate status unavailable." };
+        }
+      }));
+      setProjects(projectsWithGates);
       setError("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not load projects.");
@@ -104,6 +123,32 @@ export default function ProjectsManager() {
     }
   }
 
+  async function toggleActiveScan(project: Project) {
+    setVerificationBusy(project.id);
+    setVerificationMessages((current) => ({ ...current, [project.id]: "" }));
+    try {
+      const response = await fetch(`/api/v1/projects/${project.id}/active-scan`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: !project.activeScanEnabled, confirmAuthorized: true }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.message ?? payload.code ?? "Could not update active-scan opt-in.");
+      setVerificationMessages((current) => ({
+        ...current,
+        [project.id]: payload.activeScanEnabled ? "Project active-scan opt-in enabled." : "Project active-scan opt-in disabled.",
+      }));
+      await loadProjects();
+    } catch (reason) {
+      setVerificationMessages((current) => ({
+        ...current,
+        [project.id]: reason instanceof Error ? reason.message : "Could not update active-scan opt-in.",
+      }));
+    } finally {
+      setVerificationBusy(null);
+    }
+  }
+
   return (
     <div className="min-w-0 p-4 sm:p-6">
       <header className="mb-6"><h1 className="text-lg font-semibold">Projects & scope</h1><p className="text-xs text-gray-500">Projects are private to your account. Define the assets you are authorized to assess.</p></header>
@@ -120,6 +165,28 @@ export default function ProjectsManager() {
           projects.length === 0 ? <div className="grid min-h-56 place-items-center rounded-lg border border-line bg-panel text-center"><div><Globe2 className="mx-auto text-gray-600" size={28}/><p className="mt-3 text-sm text-gray-400">No projects yet</p><p className="mt-1 text-xs text-gray-600">Create a project to store its authorization scope.</p></div></div> :
             projects.map((project) => <article key={project.id} className="rounded-lg border border-line bg-panel">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-4 sm:p-5"><div className="flex min-w-0 items-center gap-3"><div className="grid size-10 shrink-0 place-items-center rounded-md bg-muted"><Globe2 className="text-gray-300" size={18}/></div><div className="min-w-0"><h2 className="break-words text-sm font-medium">{project.name}</h2><p className="mt-1 text-xs text-gray-500">{project.scopes.length} scope rule{project.scopes.length === 1 ? "" : "s"}</p></div></div><span className={`flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-xs ${project.verifiedAt ? "bg-emerald/10 text-emerald" : "bg-muted text-gray-400"}`}><ShieldCheck size={12}/>{project.verifiedAt ? "DNS verified" : "Not verified"}</span></div>
+              <div className="space-y-3 border-b border-line p-4 sm:p-5">
+                <div className="flex items-center gap-2 text-xs font-medium text-gray-300"><LockKeyhole size={13}/>Active scan gates</div>
+                <div className="flex flex-wrap gap-2">
+                  {project.gateError
+                    ? <span className="rounded-full border border-rose-500/30 px-2.5 py-1 text-xs text-rose-400">Gate status unavailable</span>
+                    : project.gates ? <>
+                      {!project.gates.serverEnabled && <span className="rounded-full border border-amber/30 px-2.5 py-1 text-xs text-amber">Server Flag disabled</span>}
+                      {!project.gates.dnsVerified && <span className="rounded-full border border-amber/30 px-2.5 py-1 text-xs text-amber">DNS TXT required</span>}
+                      {project.gates.dnsVerified && !project.gates.dnsVerificationFresh && <span className="rounded-full border border-amber/30 px-2.5 py-1 text-xs text-amber">DNS verification expired</span>}
+                      {!project.gates.projectOptIn && <span className="rounded-full border border-amber/30 px-2.5 py-1 text-xs text-amber">Project Opt-In required</span>}
+                      {!project.gates.runnerRegistered && <span className="rounded-full border border-amber/30 px-2.5 py-1 text-xs text-amber">No active runner registered</span>}
+                      {project.gates.serverEnabled && project.gates.dnsVerified && project.gates.dnsVerificationFresh && project.gates.projectOptIn && project.gates.runnerRegistered && <span className="rounded-full border border-emerald/30 px-2.5 py-1 text-xs text-emerald">Active scan gates ready</span>}
+                    </> : <span className="rounded-full border border-line px-2.5 py-1 text-xs text-gray-500">Checking gate status…</span>}
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button type="button" disabled={verificationBusy === project.id || (!project.activeScanEnabled && (!project.gates?.serverEnabled || !project.gates.dnsVerified || !project.gates.dnsVerificationFresh))} onClick={() => void toggleActiveScan(project)} className="rounded-md border border-line px-3 py-2 text-xs text-gray-300 hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50">
+                    {verificationBusy === project.id ? "Saving…" : project.activeScanEnabled ? "Disable project opt-in" : "Enable project opt-in"}
+                  </button>
+                  <span className="text-xs text-gray-600">Opt-in never overrides scope, SSRF, DNS freshness, server policy, or runner availability.</span>
+                </div>
+                {verificationMessages[project.id] && <p role="status" className="text-xs text-gray-400">{verificationMessages[project.id]}</p>}
+              </div>
               <ul className="space-y-2 p-4 sm:p-5">{project.scopes.map((scope) => <li key={scope.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-line px-3 py-2 font-mono text-xs"><span className="min-w-0 break-all">{scope.value}</span><span className={`shrink-0 ${scope.type.startsWith("ALLOW") ? "text-emerald" : "text-rose-400"}`}>{scope.type.replace("_", " ")}</span></li>)}</ul>
               {!project.verifiedAt && <div className="border-t border-line p-4 sm:p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">

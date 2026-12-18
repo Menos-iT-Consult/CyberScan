@@ -3,6 +3,7 @@ export function getScanCost(type: string): number | null {
     case "DNS":
     case "EMAIL_SECURITY":
     case "RDAP_ASN":
+    case "FILE_SCAN":
       return 1;
     case "TLS_HEADERS":
     case "ARCHIVE_URLS":

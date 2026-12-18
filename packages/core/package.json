@@ -1,0 +1,40 @@
+{
+  "name": "@cyberscan/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./config": {
+      "types": "./dist/config.d.ts",
+      "import": "./dist/config.js"
+    },
+    "./policy/activeScanGate": {
+      "types": "./dist/policy/activeScanGate.d.ts",
+      "import": "./dist/policy/activeScanGate.js"
+    },
+    "./security/malwareScanner": {
+      "types": "./dist/security/malwareScanner.d.ts",
+      "import": "./dist/security/malwareScanner.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "pompelmi": "1.20.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.4",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3"
+  }
+}

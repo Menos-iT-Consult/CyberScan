@@ -2,12 +2,23 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import { getAuth, prisma } from "@cyberscan/api/auth";
 import { createDomainVerificationChallenge, verifyDomainTxtRecord } from "@cyberscan/api/domain-verification";
-import { consumeScanLaunchLimit, getScanQueue, subscribeToScanLogs } from "@cyberscan/api/queue";
+import { loadRuntimeConfig } from "@cyberscan/core/config";
+import { ActiveScanDeniedError, assertActiveScanAuthorized } from "@cyberscan/core/policy/activeScanGate";
+import {
+  EmptyMalwareUploadError,
+  MalwareScanError,
+  MalwareScannerUnavailableError,
+  MalwareUploadTooLargeError,
+  scanUploadedStream,
+} from "@cyberscan/core/security/malwareScanner";
+import { consumeScanLaunchLimit, getScanQueue, publishScanLog, subscribeToScanLogs } from "@cyberscan/api/queue";
 import { getScanCost } from "@cyberscan/api/scan-cost";
 import { assertPublicResolution, normalizeTarget, validateScope } from "@cyberscan/api/scope";
+import { getActiveToolRunner, hasActiveToolRunners } from "@cyberscan/api/runners/active";
 import { createProjectSchema, createScanSchema } from "@cyberscan/shared";
 import { toNodeHandler, fromNodeHeaders } from "better-auth/node";
 import type { NextApiRequest, NextApiResponse } from "next";
+import { z } from "zod";
 
 const PUBLIC_READ_ONLY_PATHS = new Set(["/health", "/docs", "/openapi.json"]);
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -60,6 +71,15 @@ function hasSameOrigin(req: NextApiRequest): boolean {
 
 function isFinalScanStatus(status: string): boolean {
   return status === "SUCCEEDED" || status === "FAILED" || status === "CANCELLED";
+}
+
+async function publishLatestScanLog(scanId: string): Promise<void> {
+  try {
+    const log = await prisma.scanLog.findFirst({ where: { scanId }, orderBy: { sequence: "desc" } });
+    if (log) await publishScanLog(scanId, log);
+  } catch (error) {
+    console.error(`Could not load persisted scan log ${scanId} for publishing`, error);
+  }
 }
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -162,7 +182,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       sendError(res, 404, "NOT_FOUND", "Project not found.");
       return;
     }
-    if (initialProject.verifiedAt) {
+    if (initialProject.dnsVerifiedAt) {
       sendError(res, 409, "ALREADY_VERIFIED", "This project is already DNS verified.");
       return;
     }
@@ -175,7 +195,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (!initialProject.verificationToken) {
       await prisma.$transaction(async (transaction) => {
         const updated = await transaction.project.updateMany({
-          where: { id: projectId, userId: session.user.id, verificationToken: null, verifiedAt: null },
+          where: { id: projectId, userId: session.user.id, verificationToken: null, dnsVerifiedAt: null },
           data: { verificationToken: token },
         });
         if (updated.count > 0) {
@@ -189,7 +209,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       where: { id: projectId, userId: session.user.id },
       include: { scopes: true },
     });
-    if (!project || project.verifiedAt || !project.verificationToken) {
+    if (!project || project.dnsVerifiedAt || !project.verificationToken) {
       sendError(res, 409, "VERIFICATION_STATE_CHANGED", "Project verification state changed. Reload and try again.");
       return;
     }
@@ -202,7 +222,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return;
   }
 
-  const verifyDomainMatch = pathname.match(/^\/v1\/projects\/([^/]+)\/verify-domain$/);
+  const verifyDomainMatch = pathname.match(/^\/v1\/projects\/([^/]+)\/verify-(?:domain|dns)$/);
   if (verifyDomainMatch) {
     const session = await getAuth().api.getSession({ headers: fromNodeHeaders(req.headers) });
     if (!session) {
@@ -227,8 +247,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       sendError(res, 404, "NOT_FOUND", "Project not found.");
       return;
     }
-    if (project.verifiedAt) {
-      res.status(200).json({ verified: true, verifiedAt: project.verifiedAt.toISOString() });
+    if (project.dnsVerifiedAt) {
+      res.status(200).json({ verified: true, verifiedAt: project.dnsVerifiedAt.toISOString(), method: project.dnsVerificationMethod });
       return;
     }
     if (!project.verificationToken) {
@@ -259,13 +279,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           id: projectId,
           userId: session.user.id,
           verifiedAt: null,
+          dnsVerifiedAt: null,
           verificationToken: project.verificationToken,
         },
-        data: { verifiedAt },
+        data: { verifiedAt, dnsVerifiedAt: verifiedAt, dnsVerificationMethod: "txt_record" },
       });
       if (result.count > 0) {
         await transaction.auditLog.create({
-          data: { userId: session.user.id, action: "project.domain_verified", targetId: projectId },
+          data: { userId: session.user.id, action: "project.domain_verified", targetId: projectId, metadata: { method: "txt_record" } },
         });
       }
       return result.count;
@@ -273,16 +294,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (updated === 0) {
       const currentProject = await prisma.project.findFirst({
         where: { id: projectId, userId: session.user.id },
-        select: { verifiedAt: true },
+        select: { verifiedAt: true, dnsVerifiedAt: true, dnsVerificationMethod: true },
       });
-      if (!currentProject?.verifiedAt) {
+      if (!currentProject?.dnsVerifiedAt) {
         sendError(res, 409, "VERIFICATION_STATE_CHANGED", "Project scope changed during verification. Request a new DNS challenge.");
         return;
       }
-      res.status(200).json({ verified: true, verifiedAt: currentProject.verifiedAt.toISOString() });
+      res.status(200).json({ verified: true, verifiedAt: currentProject.dnsVerifiedAt.toISOString(), method: currentProject.dnsVerificationMethod });
       return;
     }
-    res.status(200).json({ verified: true, verifiedAt: verifiedAt.toISOString() });
+    res.status(200).json({ verified: true, verifiedAt: verifiedAt.toISOString(), method: "txt_record" });
     return;
   }
 
@@ -326,6 +347,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         where: { id: projectId },
         data: {
           verifiedAt: null,
+          dnsVerifiedAt: null,
+          dnsVerificationMethod: "none",
+          activeScanEnabled: false,
+          activeScanEnabledAt: null,
+          activeScanEnabledBy: null,
           verificationToken: randomBytes(32).toString("hex"),
           scopes: {
             create: parsed.data.map(({ type, value, enabled }) => ({ type, value, enabled })),
@@ -344,6 +370,120 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       verifiedAt: updatedProject.verifiedAt,
       scopes: updatedProject.scopes,
     });
+    return;
+  }
+
+  const activeScanMatch = pathname.match(/^\/v1\/projects\/([^/]+)\/active-scan$/);
+  if (activeScanMatch) {
+    const session = await getAuth().api.getSession({ headers: fromNodeHeaders(req.headers) });
+    if (!session) {
+      sendError(res, 401, "UNAUTHORIZED", "Sign in to manage project scan settings.");
+      return;
+    }
+    const projectId = activeScanMatch[1];
+    if (req.method === "GET") {
+      const project = await prisma.project.findFirst({
+        where: { id: projectId, userId: session.user.id },
+        select: { activeScanEnabled: true, activeScanEnabledAt: true, dnsVerifiedAt: true },
+      });
+      if (!project) {
+        sendError(res, 404, "NOT_FOUND", "Project not found.");
+        return;
+      }
+      let config;
+      try {
+        config = loadRuntimeConfig();
+      } catch (error) {
+        console.error("Active scan runtime configuration is invalid", error);
+        sendError(res, 503, "SERVER_CONFIGURATION_INVALID", "Active scan policy is temporarily unavailable.");
+        return;
+      }
+      const dnsFresh = Boolean(project.dnsVerifiedAt
+        && Date.now() - project.dnsVerifiedAt.getTime() <= config.DNS_VERIFY_MAX_AGE_HOURS * 60 * 60 * 1000);
+      res.status(200).json({
+        activeScanEnabled: project.activeScanEnabled,
+        activeScanEnabledAt: project.activeScanEnabledAt,
+        gates: {
+          serverEnabled: config.ALLOW_ACTIVE_SCANNERS,
+          dnsVerified: Boolean(project.dnsVerifiedAt),
+          dnsVerificationFresh: dnsFresh,
+          projectOptIn: project.activeScanEnabled,
+          runnerRegistered: hasActiveToolRunners(),
+        },
+      });
+      return;
+    }
+    if (req.method !== "PATCH") {
+      res.setHeader("Allow", "GET, PATCH");
+      sendError(res, 405, "METHOD_NOT_ALLOWED", "Use GET or PATCH for active-scan settings.");
+      return;
+    }
+    if (!hasSameOrigin(req)) {
+      sendError(res, 403, "ORIGIN_REJECTED", "Project settings must originate from this site.");
+      return;
+    }
+    const project = await prisma.project.findFirst({
+      where: { id: projectId, userId: session.user.id },
+      select: { id: true, activeScanEnabled: true, dnsVerifiedAt: true },
+    });
+    if (!project) {
+      sendError(res, 404, "NOT_FOUND", "Project not found.");
+      return;
+    }
+    let body: unknown;
+    try {
+      body = await readJsonBody(req);
+    } catch (error) {
+      sendError(res, error instanceof SyntaxError ? 400 : 413, "INVALID_BODY", error instanceof Error ? error.message : "Invalid JSON request body.");
+      return;
+    }
+    const parsed = z.object({ enabled: z.boolean(), confirmAuthorized: z.literal(true) }).strict().safeParse(body);
+    if (!parsed.success) {
+      res.status(422).json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() });
+      return;
+    }
+    if (parsed.data.enabled) {
+      let policy;
+      try {
+        policy = loadRuntimeConfig();
+        assertActiveScanAuthorized({
+          env: policy,
+          scopeValidation: { inScope: true, ssrfChecksPassed: true },
+          project: { activeScanEnabled: true, dnsVerifiedAt: project.dnsVerifiedAt },
+        });
+      } catch (error) {
+        if (error instanceof ActiveScanDeniedError) {
+          res.status(403).json({ error: "ACTIVE_SCAN_DENIED", code: error.reason, message: error.message });
+          return;
+        }
+        console.error("Active scan policy configuration is invalid", error);
+        sendError(res, 503, "SERVER_CONFIGURATION_INVALID", "Active scan policy is temporarily unavailable.");
+        return;
+      }
+    }
+    const now = new Date();
+    const updated = await prisma.$transaction(async (transaction) => {
+      const nextState = {
+        activeScanEnabled: parsed.data.enabled,
+        activeScanEnabledAt: parsed.data.enabled ? now : null,
+        activeScanEnabledBy: parsed.data.enabled ? session.user.id : null,
+      };
+      const updatedProject = await transaction.project.update({
+        where: { id: projectId },
+        data: nextState,
+        select: { activeScanEnabled: true, activeScanEnabledAt: true },
+      });
+      await transaction.auditLog.create({
+        data: {
+          userId: session.user.id,
+          action: parsed.data.enabled ? "project.active_scan_enabled" : "project.active_scan_disabled",
+          targetId: projectId,
+          metadata: { confirmedAuthorized: true },
+        },
+      });
+      return updatedProject;
+    });
+    res.status(200).json(updated);
     return;
   }
 
@@ -377,6 +517,310 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       }),
     ]);
     res.status(200).json({ balance: balance._sum.delta ?? 0, ledger });
+    return;
+  }
+
+  if (pathname === "/v1/scans/upload") {
+    const session = await getAuth().api.getSession({ headers: fromNodeHeaders(req.headers) });
+    if (!session) {
+      sendError(res, 401, "UNAUTHORIZED", "Sign in to scan an uploaded file.");
+      return;
+    }
+    if (req.method !== "POST") {
+      res.setHeader("Allow", "POST");
+      sendError(res, 405, "METHOD_NOT_ALLOWED", "Use POST to scan an uploaded file.");
+      return;
+    }
+    if (!hasSameOrigin(req)) {
+      sendError(res, 403, "ORIGIN_REJECTED", "File scans must originate from this site.");
+      return;
+    }
+    const rawContentType = req.headers["content-type"];
+    const contentType = (Array.isArray(rawContentType) ? rawContentType[0] : rawContentType)?.split(";")[0]?.trim().toLowerCase();
+    if (contentType !== "application/octet-stream") {
+      sendError(res, 415, "UNSUPPORTED_MEDIA_TYPE", "Upload the file body as application/octet-stream.");
+      return;
+    }
+    const projectId = req.headers["x-project-id"];
+    const idempotencyKey = req.headers["idempotency-key"];
+    const authorizationHeader = req.headers["x-authorization-confirmed"];
+    const authorization = Array.isArray(authorizationHeader) ? authorizationHeader[0] : authorizationHeader;
+    const acceptedAt = req.headers["x-authorization-accepted-at"];
+    const filenameHeader = req.headers["x-file-name"];
+    const projectIdValue = Array.isArray(projectId) ? projectId[0] : projectId;
+    const idempotencyValue = Array.isArray(idempotencyKey) ? idempotencyKey[0] : idempotencyKey;
+    const acceptedAtValue = Array.isArray(acceptedAt) ? acceptedAt[0] : acceptedAt;
+    const filenameValue = Array.isArray(filenameHeader) ? filenameHeader[0] : filenameHeader;
+    if (!projectIdValue || !/^[0-9a-f-]{36}$/i.test(projectIdValue)) {
+      sendError(res, 422, "INVALID_PROJECT", "Provide a valid X-Project-Id header.");
+      return;
+    }
+    if (!idempotencyValue || !/^[A-Za-z0-9._:-]{1,128}$/.test(idempotencyValue)) {
+      sendError(res, 400, "IDEMPOTENCY_KEY_REQUIRED", "Provide a valid Idempotency-Key header.");
+      return;
+    }
+    if (authorization !== "true" || !acceptedAtValue || !Number.isFinite(Date.parse(acceptedAtValue))) {
+      sendError(res, 422, "AUTHORIZATION_REQUIRED", "Confirm authorization and provide X-Authorization-Accepted-At.");
+      return;
+    }
+
+    let runtimeConfig;
+    try {
+      runtimeConfig = loadRuntimeConfig();
+    } catch (error) {
+      console.error("Malware scanner runtime configuration is invalid", error);
+      sendError(res, 503, "MALWARE_SCANNER_UNAVAILABLE", "Upload scanning is temporarily unavailable.");
+      return;
+    }
+    if (!runtimeConfig.CLAMAV_ENABLED) {
+      sendError(res, 503, "UPLOAD_SCANNING_DISABLED", "Uploads are rejected because malware scanning is disabled.");
+      return;
+    }
+    const project = await prisma.project.findFirst({
+      where: { id: projectIdValue, userId: session.user.id },
+      select: { id: true },
+    });
+    if (!project) {
+      sendError(res, 404, "NOT_FOUND", "Project not found.");
+      return;
+    }
+
+    const holdIdempotencyKey = `file-scan-hold:${session.user.id}:${idempotencyValue}`;
+    const scanId = randomUUID();
+    let reservation: { kind: "created"; scanId: string } | { kind: "existing"; scanId: string; status: string; verdict?: string } | { kind: "conflict" } | { kind: "insufficient" };
+    try {
+      reservation = await prisma.$transaction(async (transaction) => {
+        await transaction.$queryRaw<Array<{ locked: number }>>`
+          SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtext(${session.user.id}))
+        `;
+        const existingHold = await transaction.creditLedger.findUnique({
+          where: { idempotencyKey: holdIdempotencyKey },
+        });
+        if (existingHold) {
+          const existingScan = existingHold.referenceId
+            ? await transaction.scan.findFirst({
+              where: { id: existingHold.referenceId, projectId: project.id, project: { userId: session.user.id } },
+              include: { results: { where: { kind: "FILE_SCAN" }, take: 1 }, },
+            })
+            : null;
+          if (!existingScan) return { kind: "conflict" as const };
+          const result = existingScan.results[0]?.payload as { verdict?: string } | undefined;
+          return {
+            kind: "existing" as const,
+            scanId: existingScan.id,
+            status: existingScan.status,
+            ...(result?.verdict ? { verdict: result.verdict } : {}),
+          };
+        }
+        await transaction.creditLedger.createMany({
+          data: [{
+            userId: session.user.id,
+            delta: 100,
+            reason: "starter_grant",
+            referenceId: "starter",
+            idempotencyKey: `starter-grant:${session.user.id}`,
+          }],
+          skipDuplicates: true,
+        });
+        const balance = await transaction.creditLedger.aggregate({
+          where: { userId: session.user.id },
+          _sum: { delta: true },
+        });
+        if ((balance._sum.delta ?? 0) < 1) return { kind: "insufficient" as const };
+        await transaction.scan.create({
+          data: {
+            id: scanId,
+            projectId: project.id,
+            target: "file-upload:pending",
+            type: "FILE_SCAN",
+            mode: "PASSIVE",
+            status: "RUNNING",
+            authorizedAt: new Date(acceptedAtValue),
+            holdId: holdIdempotencyKey,
+            logs: {
+              create: {
+                level: "info",
+                stage: "malware-screen",
+                message: "Upload accepted for ClamAV malware screening",
+                metadata: { credits: 1 },
+              },
+            },
+          },
+        });
+        await transaction.creditLedger.create({
+          data: {
+            userId: session.user.id,
+            delta: -1,
+            reason: "scan_hold",
+            referenceId: scanId,
+            idempotencyKey: holdIdempotencyKey,
+          },
+        });
+        await transaction.auditLog.create({
+          data: {
+            userId: session.user.id,
+            action: "file_scan.started",
+            targetId: scanId,
+            metadata: { projectId: project.id, credits: 1 },
+          },
+        });
+        return { kind: "created" as const, scanId };
+      });
+    } catch (error) {
+      console.error("Could not reserve credits for file scan", error);
+      sendError(res, 503, "SCAN_PERSISTENCE_FAILED", "The file scan could not be saved.");
+      return;
+    }
+    if (reservation.kind === "conflict") {
+      req.resume();
+      sendError(res, 409, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key belongs to a different or unavailable file scan.");
+      return;
+    }
+    if (reservation.kind === "insufficient") {
+      req.resume();
+      sendError(res, 402, "INSUFFICIENT_CREDITS", "Your credit balance is too low for a file scan.");
+      return;
+    }
+    if (reservation.kind === "existing") {
+      req.resume();
+      if (reservation.verdict === "infected") {
+        res.status(422).json({ error: "MALWARE_DETECTED", jobId: reservation.scanId, verdict: "infected" });
+      } else if (reservation.verdict === "clean") {
+        res.status(200).json({ jobId: reservation.scanId, status: "SUCCEEDED", verdict: "clean" });
+      } else if (reservation.status === "QUEUED" || reservation.status === "RUNNING") {
+        res.status(202).json({ jobId: reservation.scanId, status: reservation.status });
+      } else {
+        res.status(503).json({ error: "PREVIOUS_SCAN_FAILED", jobId: reservation.scanId, status: reservation.status });
+      }
+      return;
+    }
+
+    await publishLatestScanLog(scanId);
+    try {
+      const result = await scanUploadedStream(
+        req,
+        filenameValue ?? "upload",
+        runtimeConfig,
+        { maxBytes: 4 * 1024 * 1024 },
+      );
+      const finding = result.verdict === "infected"
+        ? {
+          id: randomUUID(),
+          tool: "FILE_SCAN",
+          title: "Malware signature detected",
+          severity: "critical",
+          location: result.filename,
+          description: "ClamAV identified a known malicious signature in the uploaded file.",
+          remediation: "Quarantine and delete the upload. Do not extract or execute it; review the source and rotate any credentials it may contain.",
+          evidence: { sha256: result.sha256 },
+        }
+        : null;
+      const summary = result.verdict === "infected"
+        ? "Malware was detected in the uploaded file; it was not retained."
+        : "ClamAV found no known malware signatures in the uploaded file.";
+      await prisma.$transaction(async (transaction) => {
+        await transaction.scanResult.create({
+          data: {
+            scanId,
+            kind: "FILE_SCAN",
+            payload: { verdict: result.verdict, filename: result.filename, size: result.size, sha256: result.sha256 },
+          },
+        });
+        if (finding) await transaction.finding.create({ data: { ...finding, scanId } });
+        await transaction.scanReport.create({
+          data: {
+            scanId,
+            executiveSummary: summary,
+            assetBreakdown: { filename: result.filename, size: result.size, sha256: result.sha256 },
+            suggestions: finding ? [finding.remediation] : [],
+            researcherNotes: "The temporary upload was deleted after malware screening.",
+            generatedAt: new Date(),
+          },
+        });
+        await transaction.scan.update({
+          where: { id: scanId },
+          data: { target: `file-sha256:${result.sha256}`, status: "SUCCEEDED", completedAt: new Date() },
+        });
+        await transaction.creditLedger.createMany({
+          data: [{
+            userId: session.user.id,
+            delta: 0,
+            reason: "scan_settlement",
+            referenceId: scanId,
+            idempotencyKey: `scan-settlement:${scanId}`,
+          }],
+          skipDuplicates: true,
+        });
+        await transaction.scanLog.create({
+          data: {
+            scanId,
+            level: result.verdict === "infected" ? "error" : "info",
+            stage: "malware-screen",
+            message: result.verdict === "infected" ? "Malware detected; temporary upload deleted" : "No known malware signature detected; temporary upload deleted",
+            metadata: { verdict: result.verdict, sha256: result.sha256, size: result.size },
+          },
+        });
+        await transaction.auditLog.create({
+          data: {
+            userId: session.user.id,
+            action: result.verdict === "infected" ? "file_scan.infected" : "file_scan.clean",
+            targetId: scanId,
+            metadata: { sha256: result.sha256, size: result.size, filename: result.filename },
+          },
+        });
+      });
+      await publishLatestScanLog(scanId);
+      if (finding) {
+        res.status(422).json({ error: "MALWARE_DETECTED", jobId: scanId, status: "SUCCEEDED", verdict: "infected", sha256: result.sha256 });
+      } else {
+        res.status(200).json({ jobId: scanId, status: "SUCCEEDED", verdict: "clean", sha256: result.sha256 });
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Malware scan failed.";
+      try {
+        await prisma.$transaction(async (transaction) => {
+          const hold = await transaction.creditLedger.findUnique({ where: { idempotencyKey: holdIdempotencyKey } });
+          if (hold && hold.delta < 0) {
+            await transaction.creditLedger.createMany({
+              data: [{
+                userId: session.user.id,
+                delta: Math.abs(hold.delta),
+                reason: "scan_refund",
+                referenceId: scanId,
+                idempotencyKey: `scan-refund:${scanId}`,
+              }],
+              skipDuplicates: true,
+            });
+          }
+          await transaction.scan.updateMany({
+            where: { id: scanId, status: "RUNNING" },
+            data: { status: "FAILED", completedAt: new Date(), error: message.slice(0, 1000) },
+          });
+          await transaction.scanLog.create({
+            data: { scanId, level: "error", stage: "malware-screen", message: "Upload rejected because malware scanning could not complete" },
+          });
+          await transaction.auditLog.create({
+            data: { userId: session.user.id, action: "file_scan.failed", targetId: scanId },
+          });
+        });
+        await publishLatestScanLog(scanId);
+      } catch (persistenceError) {
+        console.error(`Could not finalize failed file scan ${scanId}`, persistenceError);
+      }
+      if (error instanceof MalwareUploadTooLargeError) {
+        sendError(res, 413, "UPLOAD_TOO_LARGE", message);
+      } else if (error instanceof EmptyMalwareUploadError) {
+        sendError(res, 422, "EMPTY_UPLOAD", message);
+      } else if (error instanceof MalwareScannerUnavailableError) {
+        sendError(res, 503, "UPLOAD_SCANNING_DISABLED", message);
+      } else if (error instanceof MalwareScanError) {
+        console.error(`ClamAV screening failed for ${scanId}`, error);
+        sendError(res, 503, "MALWARE_SCANNER_UNAVAILABLE", "The upload was rejected because ClamAV did not return a reliable verdict.");
+      } else {
+        console.error(`Could not persist file scan ${scanId}`, error);
+        sendError(res, 503, "SCAN_PERSISTENCE_FAILED", "The upload was rejected because its scan result could not be saved.");
+      }
+    }
     return;
   }
 
@@ -450,10 +894,60 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       sendError(res, 404, "NOT_FOUND", "Project not found.");
       return;
     }
+    let activeScanConcurrencyLimit: number | null = null;
     const scope = validateScope(target, project.scopes);
     if (!scope.allowed) {
-      sendError(res, 403, "OUT_OF_SCOPE", scope.reason);
+      if (parsed.data.mode === "ACTIVE") {
+        res.status(403).json({ error: "ACTIVE_SCAN_DENIED", code: "OUT_OF_SCOPE", message: scope.reason });
+      } else {
+        sendError(res, 403, "OUT_OF_SCOPE", scope.reason);
+      }
       return;
+    }
+    try {
+      await assertPublicResolution(target);
+    } catch (error) {
+      if (parsed.data.mode === "ACTIVE") {
+        res.status(403).json({
+          error: "ACTIVE_SCAN_DENIED",
+          code: "OUT_OF_SCOPE",
+          message: error instanceof Error ? error.message : "Target did not pass public-address checks.",
+        });
+      } else {
+        sendError(res, 403, "TARGET_BLOCKED", error instanceof Error ? error.message : "Target did not pass public-address checks.");
+      }
+      return;
+    }
+    if (parsed.data.mode === "ACTIVE") {
+      let policy;
+      try {
+        policy = loadRuntimeConfig();
+        assertActiveScanAuthorized({
+          env: policy,
+          scopeValidation: { inScope: true, ssrfChecksPassed: true },
+          project: { activeScanEnabled: project.activeScanEnabled, dnsVerifiedAt: project.dnsVerifiedAt },
+        });
+      } catch (error) {
+        if (error instanceof ActiveScanDeniedError) {
+          res.status(403).json({ error: "ACTIVE_SCAN_DENIED", code: error.reason, message: error.message });
+          return;
+        }
+        console.error("Could not evaluate active scan policy", error);
+        sendError(res, 503, "ACTIVE_SCAN_POLICY_UNAVAILABLE", "Active scan policy is temporarily unavailable.");
+        return;
+      }
+      const activeScanCount = await prisma.scan.count({
+        where: { projectId: project.id, mode: "ACTIVE", status: { in: ["QUEUED", "RUNNING"] } },
+      });
+      if (activeScanCount >= policy.ACTIVE_SCAN_MAX_CONCURRENCY_PER_PROJECT) {
+        sendError(res, 429, "ACTIVE_SCAN_CONCURRENCY_LIMIT", "This project has reached its active scan concurrency limit.");
+        return;
+      }
+      activeScanConcurrencyLimit = policy.ACTIVE_SCAN_MAX_CONCURRENCY_PER_PROJECT;
+      if (!getActiveToolRunner(parsed.data.type)) {
+        sendError(res, 422, "ACTIVE_RUNNER_UNAVAILABLE", "No active scanner is registered. No scan was created or charged.");
+        return;
+      }
     }
     const priorHold = await prisma.creditLedger.findUnique({
       where: { idempotencyKey: holdIdempotencyKey },
@@ -462,10 +956,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const priorScan = priorHold.referenceId
         ? await prisma.scan.findFirst({
           where: { id: priorHold.referenceId, project: { userId: session.user.id } },
-          select: { id: true, projectId: true, target: true, type: true, status: true, options: true },
+          select: { id: true, projectId: true, target: true, type: true, mode: true, status: true, options: true },
         })
         : null;
-      if (!priorScan || priorScan.projectId !== project.id || priorScan.target !== target || priorScan.type !== parsed.data.type
+      if (!priorScan || priorScan.projectId !== project.id || priorScan.target !== target || priorScan.type !== parsed.data.type || priorScan.mode !== parsed.data.mode
         || JSON.stringify(priorScan.options ?? {}) !== JSON.stringify(parsed.data.options ?? {})) {
         sendError(res, 409, "IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different scan request.");
         return;
@@ -473,13 +967,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       res.status(202).json({ jobId: priorScan.id, status: priorScan.status, creditsReserved: credits });
       return;
     }
-    try {
-      await assertPublicResolution(target);
-    } catch (error) {
-      sendError(res, 403, "TARGET_BLOCKED", error instanceof Error ? error.message : "Target did not pass public-address checks.");
-      return;
-    }
-
     let launchLimit: { allowed: boolean; remaining: number };
     try {
       launchLimit = await consumeScanLaunchLimit(session.user.id, target);
@@ -499,8 +986,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const proposedScanId = randomUUID();
     try {
       const reservation = await prisma.$transaction(async (transaction) => {
-        await transaction.$queryRaw<Array<{ locked: boolean }>>`
-          SELECT pg_advisory_xact_lock(hashtext(${session.user.id})) IS NULL AS locked
+        await transaction.$queryRaw<Array<{ locked: number }>>`
+          SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtext(${session.user.id}))
         `;
         const existingHold = await transaction.creditLedger.findUnique({
           where: { idempotencyKey: holdIdempotencyKey },
@@ -509,14 +996,20 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           if (existingHold.referenceId) {
             const existingScan = await transaction.scan.findFirst({
               where: { id: existingHold.referenceId, project: { userId: session.user.id } },
-              select: { projectId: true, target: true, type: true, options: true },
+              select: { projectId: true, target: true, type: true, mode: true, options: true },
             });
-            if (existingScan?.projectId === project.id && existingScan.target === target && existingScan.type === parsed.data.type
+            if (existingScan?.projectId === project.id && existingScan.target === target && existingScan.type === parsed.data.type && existingScan.mode === parsed.data.mode
               && JSON.stringify(existingScan.options ?? {}) === JSON.stringify(parsed.data.options ?? {})) {
               return { kind: "existing" as const, scanId: existingHold.referenceId };
             }
           }
           return { kind: "conflict" as const };
+        }
+        if (parsed.data.mode === "ACTIVE" && activeScanConcurrencyLimit !== null) {
+          const activeCount = await transaction.scan.count({
+            where: { projectId: project.id, mode: "ACTIVE", status: { in: ["QUEUED", "RUNNING"] } },
+          });
+          if (activeCount >= activeScanConcurrencyLimit) return { kind: "concurrency" as const };
         }
         await transaction.creditLedger.createMany({
           data: [{
@@ -540,6 +1033,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
             projectId: project.id,
             target,
             type: parsed.data.type,
+            mode: parsed.data.mode,
             authorizedAt: new Date(parsed.data.authorization.acceptedTermsAt),
             holdId: holdIdempotencyKey,
             ...(parsed.data.options ? { options: parsed.data.options } : {}),
@@ -547,7 +1041,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
               create: {
                 level: "info",
                 stage: "queued",
-                message: "Authorized passive scan accepted; credits reserved",
+                message: "Authorized scan request accepted; credits reserved",
                 metadata: { credits },
               },
             },
@@ -580,13 +1074,17 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         sendError(res, 402, "INSUFFICIENT_CREDITS", "Your credit balance is too low for this scan.");
         return;
       }
+      if (reservation.kind === "concurrency") {
+        sendError(res, 429, "ACTIVE_SCAN_CONCURRENCY_LIMIT", "This project has reached its active scan concurrency limit.");
+        return;
+      }
       if (reservation.kind === "existing") {
         res.status(202).json({ jobId: reservation.scanId, status: "QUEUED", creditsReserved: credits });
         return;
       }
       const scanId = reservation.scanId;
       try {
-        await getScanQueue().add("scan", { scanId }, {
+        await getScanQueue(parsed.data.mode === "ACTIVE" ? "active" : "passive").add("scan", { scanId }, {
           jobId: scanId,
           attempts: 3,
           backoff: { type: "exponential", delay: 2000 },
