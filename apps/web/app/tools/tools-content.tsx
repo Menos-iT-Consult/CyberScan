@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Code2, Fingerprint, Globe2, LockKeyhole, ShieldCheck, Wrench } from "lucide-react";
+import Link from "next/link";
+import { Code2, FileText, Fingerprint, Globe2, LockKeyhole, ShieldCheck, Wrench } from "lucide-react";
 import JwtInspector from "./jwt-inspector";
 import TextConverter from "./text-converter";
 import CidrCalculator from "./cidr-calculator";
@@ -73,6 +74,30 @@ export default function ToolsContent() {
           {selected === "password" && <PasswordEstimator />}
           {selected === "url" && <UrlInspector />}
           {selected === "certificate" && <CertificateInspector />}
+        </div>
+      </section>
+
+      <section aria-label="More browser security tools" className="mt-6 rounded-lg border border-line bg-panel p-5">
+        <div className="mb-4">
+          <h2 className="text-sm font-semibold">More browser security pages</h2>
+          <p className="mt-1 text-xs text-gray-500">Local-only reviewers. Inputs stay in your browser; no remote scan is launched.</p>
+        </div>
+        <div className="grid gap-3 md:grid-cols-3">
+          <Link href="/tools/csp-validator" className="rounded-md border border-line p-4 hover:border-amber/40 hover:bg-muted">
+            <ShieldCheck size={17} className="text-amber"/>
+            <h3 className="mt-3 text-sm font-medium">CSP Policy Validator</h3>
+            <p className="mt-1 text-xs leading-5 text-gray-500">Review common unsafe directives and missing browser restrictions.</p>
+          </Link>
+          <Link href="/tools/security-txt" className="rounded-md border border-line p-4 hover:border-amber/40 hover:bg-muted">
+            <FileText size={17} className="text-amber"/>
+            <h3 className="mt-3 text-sm font-medium">security.txt Validator</h3>
+            <p className="mt-1 text-xs leading-5 text-gray-500">Check contact details and expiration in a pasted disclosure file.</p>
+          </Link>
+          <Link href="/tools/dns-posture" className="rounded-md border border-line p-4 hover:border-amber/40 hover:bg-muted">
+            <Globe2 size={17} className="text-amber"/>
+            <h3 className="mt-3 text-sm font-medium">DNS Posture Checker</h3>
+            <p className="mt-1 text-xs leading-5 text-gray-500">Review pasted SPF, DMARC, CAA, MTA-STS, TLS-RPT, and DNSSEC data.</p>
+          </Link>
         </div>
       </section>
 

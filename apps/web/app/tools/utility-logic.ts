@@ -299,3 +299,238 @@ export function calculateIPv4Cidr(addressInput: string, cidrInput: string): Cidr
     addressCount: 2 ** (32 - prefix),
   };
 }
+
+export type LocalCheck = {
+  name: string;
+  status: "good" | "review" | "risk" | "not-provided";
+  detail: string;
+  recommendation: string;
+};
+
+export function analyzeCspPolicy(input: string): { directives: Array<[string, string]>; checks: LocalCheck[] } {
+  let policy = input.trim().replace(/^content-security-policy(?:-report-only)?\s*:/i, "").replace(/\r?\n/g, " ");
+  if (!policy) throw new Error("Paste a Content-Security-Policy value to analyze.");
+
+  const directives = new Map<string, string[]>();
+  const checks: LocalCheck[] = [];
+  for (const rawDirective of policy.split(";")) {
+    const tokens = rawDirective.trim().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) continue;
+    const name = tokens[0].toLowerCase();
+    if (!/^[a-z][a-z0-9-]*$/.test(name)) throw new Error(`Invalid CSP directive: ${tokens[0]}`);
+    if (directives.has(name)) {
+      checks.push({
+        name: `Duplicate ${name}`,
+        status: "review",
+        detail: "A directive appears more than once; browsers generally use the first occurrence.",
+        recommendation: "Keep one intentional value for each directive.",
+      });
+      continue;
+    }
+    directives.set(name, tokens.slice(1));
+  }
+  if (directives.size === 0) throw new Error("No CSP directives were found.");
+
+  const has = (name: string) => directives.has(name);
+  const sourcesForScript = directives.get("script-src") ?? directives.get("default-src") ?? [];
+  const scriptSources = sourcesForScript.map((source) => source.toLowerCase());
+  const check = (name: string, status: LocalCheck["status"], detail: string, recommendation: string) => {
+    checks.push({ name, status, detail, recommendation });
+  };
+
+  check(
+    "default-src",
+    has("default-src") ? "good" : "review",
+    has("default-src") ? "A default fallback directive is present." : "No default-src fallback was supplied.",
+    "Define a restrictive default-src and explicitly allow only required resources.",
+  );
+  check(
+    "object-src",
+    directives.get("object-src")?.includes("'none'") ? "good" : "review",
+    directives.get("object-src")?.includes("'none'") ? "object-src blocks plugin content." : "object-src is not explicitly set to 'none'.",
+    "Use object-src 'none' unless legacy plugin content is required.",
+  );
+  check(
+    "base-uri",
+    has("base-uri") ? "good" : "review",
+    has("base-uri") ? "A base-uri restriction is present." : "No base-uri restriction was supplied.",
+    "Set base-uri to 'self' or 'none' to reduce base-tag injection risk.",
+  );
+  check(
+    "frame-ancestors",
+    has("frame-ancestors") ? "good" : "review",
+    has("frame-ancestors") ? "A framing policy is present." : "No frame-ancestors directive was supplied.",
+    "Restrict framing with frame-ancestors; this directive cannot be delivered through a meta element.",
+  );
+
+  for (const [source, detail] of [
+    ["'unsafe-inline'", "script execution allows unsafe-inline."],
+    ["'unsafe-eval'", "script execution allows unsafe-eval."],
+    ["*", "the effective script source list contains a wildcard."],
+    ["data:", "the effective script source list allows data URLs."],
+  ] as const) {
+    if (scriptSources.includes(source)) {
+      check(
+        `script-src ${source}`,
+        "risk",
+        detail,
+        "Prefer nonce- or hash-based script allow-lists and remove broad execution sources where possible.",
+      );
+    }
+  }
+  if (!checks.some((check) => check.name.startsWith("script-src "))) {
+    check("script-src", "good", "No common broad script-source allowance was found in the supplied directives.", "Review the policy against the application's actual resource requirements.");
+  }
+
+  return {
+    directives: [...directives].map(([name, values]) => [name, values.join(" ")]),
+    checks,
+  };
+}
+
+export function analyzeSecurityTxt(input: string, now = new Date()): {
+  fields: Array<[string, string[]]>;
+  checks: LocalCheck[];
+} {
+  if (!input.trim()) throw new Error("Paste a security.txt file to validate.");
+  const fields = new Map<string, string[]>();
+  for (const rawLine of input.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const separator = line.indexOf(":");
+    if (separator <= 0) throw new Error(`Invalid security.txt field: ${line.slice(0, 80)}`);
+    const name = line.slice(0, separator).trim();
+    const value = line.slice(separator + 1).trim();
+    if (!/^[A-Za-z][A-Za-z0-9-]*$/.test(name) || !value) {
+      throw new Error(`Invalid security.txt field: ${line.slice(0, 80)}`);
+    }
+    const key = name.toLowerCase();
+    const values = fields.get(key) ?? [];
+    values.push(value);
+    fields.set(key, values);
+  }
+  if (fields.size === 0) throw new Error("No security.txt fields were found.");
+
+  const checks: LocalCheck[] = [];
+  const contacts = fields.get("contact") ?? [];
+  if (contacts.length === 0) {
+    checks.push({ name: "Contact", status: "risk", detail: "No Contact field was supplied.", recommendation: "Provide at least one reachable mailto: or HTTPS contact." });
+  } else {
+    const invalidContacts = contacts.filter((contact) => {
+      if (/^mailto:/i.test(contact)) return !/^mailto:[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(contact);
+      try {
+        const url = new URL(contact);
+        return url.protocol !== "https:" || !url.hostname || Boolean(url.username || url.password);
+      } catch {
+        return true;
+      }
+    });
+    checks.push({
+      name: "Contact",
+      status: invalidContacts.length ? "review" : "good",
+      detail: invalidContacts.length ? `Review invalid or unsupported contact value(s): ${invalidContacts.join(", ")}.` : `${contacts.length} mailto: or HTTPS contact value(s) supplied.`,
+      recommendation: "Keep each contact reachable and monitored by the security team.",
+    });
+  }
+
+  const expires = fields.get("expires")?.[0];
+  if (!expires) {
+    checks.push({ name: "Expires", status: "risk", detail: "No Expires field was supplied.", recommendation: "Set an ISO 8601 expiration timestamp with a timezone and renew the file before it expires." });
+  } else if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(expires) || !Number.isFinite(Date.parse(expires))) {
+    checks.push({ name: "Expires", status: "risk", detail: "Expires is not a valid timezone-qualified ISO 8601 timestamp.", recommendation: "Use a value such as 2030-01-01T00:00:00Z and schedule renewal." });
+  } else {
+    const expired = Date.parse(expires) <= now.getTime();
+    checks.push({
+      name: "Expires",
+      status: expired ? "risk" : "good",
+      detail: expired ? "The supplied security.txt expiration time has passed." : "A future, timezone-qualified expiration time is supplied.",
+      recommendation: "Keep Expires in the future and monitor it so the disclosure channel remains current.",
+    });
+  }
+
+  return { fields: [...fields], checks };
+}
+
+export type DnsPostureInput = {
+  spf: string;
+  dmarc: string;
+  caa: string;
+  mtaSts: string;
+  tlsRpt: string;
+  dnssec: "unknown" | "enabled" | "disabled";
+};
+
+export function analyzeDnsPosture(input: DnsPostureInput): LocalCheck[] {
+  const checks: LocalCheck[] = [];
+  const add = (name: string, status: LocalCheck["status"], detail: string, recommendation: string) => {
+    checks.push({ name, status, detail, recommendation });
+  };
+  const spf = input.spf.trim();
+  if (!spf) {
+    add("SPF", "not-provided", "No SPF value was entered; this tool does not query DNS.", "Paste the observed TXT value for the domain's SPF record.");
+  } else if (!/^v=spf1(?:\s|$)/i.test(spf)) {
+    add("SPF", "risk", "The value does not begin with v=spf1.", "Confirm that you pasted the complete SPF TXT record.");
+  } else {
+    const all = spf.match(/(?:^|\s)([~?+-]?all)(?:\s|$)/i)?.[1]?.toLowerCase();
+    const directLookups = spf.split(/\s+/).slice(1).filter((term) => /^(?:include:|exists:|redirect=|a(?::|\/|$)|mx(?::|\/|$))/i.test(term)).length;
+    add(
+      "SPF",
+      all === "-all" ? "good" : all === "~all" ? "review" : "risk",
+      `${all ? `Terminal mechanism: ${all}.` : "No terminal all mechanism was found."} ${directLookups} direct DNS-lookup term(s) found; nested includes are not resolved.`,
+      "Review all authorized senders, keep the full DNS lookup chain within SPF limits, and choose a deliberate terminal mechanism.",
+    );
+  }
+
+  const dmarc = input.dmarc.trim();
+  if (!dmarc) {
+    add("DMARC", "not-provided", "No DMARC value was entered; this tool does not query DNS.", "Paste the observed _dmarc TXT record value.");
+  } else if (!/^v=DMARC1(?:\s*;|$)/i.test(dmarc)) {
+    add("DMARC", "risk", "The value does not begin with v=DMARC1.", "Confirm that you pasted a valid DMARC TXT record.");
+  } else {
+    const policy = dmarc.match(/(?:^|;)\s*p\s*=\s*(none|quarantine|reject)\b/i)?.[1]?.toLowerCase();
+    add(
+      "DMARC",
+      policy === "quarantine" || policy === "reject" ? "good" : policy === "none" ? "review" : "risk",
+      policy ? `Published policy value: p=${policy}.` : "No valid p= policy tag was found.",
+      "Start with monitoring if needed, review aggregate reports, then enforce quarantine or reject when legitimate sending sources are aligned.",
+    );
+  }
+
+  const caa = input.caa.trim();
+  if (!caa) {
+    add("CAA", "not-provided", "No CAA values were entered; this tool does not query DNS.", "Paste observed CAA records to review which certificate authorities may issue certificates.");
+  } else {
+    const records = caa.split(/\r?\n/).map((line) => line.trim().replace(/^CAA\s+/i, "")).filter(Boolean);
+    const invalid = records.filter((record) => !/^\d+\s+(?:issue|issuewild|iodef)\s+.+$/i.test(record));
+    add(
+      "CAA",
+      invalid.length ? "review" : "good",
+      invalid.length ? `Could not parse ${invalid.length} supplied CAA record(s).` : `${records.length} record(s) use a recognized CAA tag and format.`,
+      "Confirm CAA authorizations match your certificate providers and include required subdomain or incident-reporting policies.",
+    );
+  }
+
+  const mtaSts = input.mtaSts.trim();
+  if (!mtaSts) {
+    add("MTA-STS", "not-provided", "No MTA-STS TXT value was entered; this tool does not query DNS or fetch the policy file.", "If using MTA-STS, paste the observed _mta-sts TXT record and separately verify the HTTPS policy file.");
+  } else {
+    const valid = /^v=STSv1(?:\s*;|$)/i.test(mtaSts) && /(?:^|;)\s*id\s*=\s*[^;\s]+/i.test(mtaSts);
+    add("MTA-STS", valid ? "good" : "review", valid ? "Version and id tags are present." : "Expected v=STSv1 and an id tag in the supplied record.", "Ensure the referenced HTTPS policy is available and matches the advertised mode and MX hosts.");
+  }
+
+  const tlsRpt = input.tlsRpt.trim();
+  if (!tlsRpt) {
+    add("TLS-RPT", "not-provided", "No TLS-RPT TXT value was entered; this tool does not query DNS.", "If using TLS-RPT, paste the observed _smtp._tls TXT record.");
+  } else {
+    const valid = /^v=TLSRPTv1(?:\s*;|$)/i.test(tlsRpt) && /(?:^|;)\s*rua\s*=\s*(?:mailto:|https:\/\/)[^;\s]+/i.test(tlsRpt);
+    add("TLS-RPT", valid ? "good" : "review", valid ? "Version and reporting destination are present." : "Expected v=TLSRPTv1 and a mailto: or HTTPS rua destination.", "Use a monitored reporting destination and review incoming TLS reports.");
+  }
+
+  add(
+    "DNSSEC",
+    input.dnssec === "enabled" ? "good" : input.dnssec === "disabled" ? "review" : "not-provided",
+    input.dnssec === "enabled" ? "Marked enabled by the user; no DNS validation was performed." : input.dnssec === "disabled" ? "Marked disabled by the user." : "Status is unknown; no DNS validation was performed.",
+    "Verify DNSSEC status with your DNS provider or a trusted validating resolver.",
+  );
+  return checks;
+}
