@@ -2,6 +2,7 @@ FROM node:24.11.1-bookworm-slim AS build
 
 WORKDIR /workspace
 COPY package.json package-lock.json ./
+COPY tsconfig.base.json ./
 COPY apps/api/package.json apps/api/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY packages/shared/package.json packages/shared/package.json
